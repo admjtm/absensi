@@ -2842,21 +2842,48 @@ function saveCachedClass(base){
 // diambil di belakang layar (banner "Menyegarkan data terbaru..." tampil, dan vonis "TIDAK SINKRON"
 // ditahan selama proses itu). Dulu batasnya 30 menit sehingga hampir selalu muncul layar loading.
 const CACHE_FRESH_MS = 30*24*60*60*1000;
-window.__reloadClass_ = ()=>{ loadClass(); };
-const APP_BUILD_ = 'build 2026-11-26 cache-instan';
+window.__reloadClass_ = ()=>{ loadClass(false, true); };
+const APP_BUILD_ = 'build 2026-11-30 cepat-pindah-kelas';
 document.addEventListener('DOMContentLoaded', ()=>{ const d=document.createElement('div'); d.textContent=APP_BUILD_; d.style.cssText='position:fixed;right:6px;bottom:4px;font:10px monospace;opacity:.45;z-index:5;pointer-events:none;'; document.body.appendChild(d); });
+// ===== PERCEPATAN PINDAH KELAS (1A -> 1B -> 1A) =====
+// 1) Request yang sedang berjalan untuk satu kelas DIPAKAI BERSAMA (tidak dimulai ulang): kalau
+//    pengguna pindah 1A -> 1B -> 1A saat 1A belum selesai dimuat, 1A tidak diambil dari nol lagi.
+// 2) Kelas yang baru saja berhasil disinkronkan dengan server (< CLASS_SKIP_REFETCH_MS) langsung
+//    tampil dari cache tanpa mengambil ulang.
+// 3) Pramuat kelas lain otomatis dihentikan begitu pengguna membuka kelas, supaya tidak
+//    berebut dengan Google Apps Script yang kapasitasnya terbatas.
+const CLASS_SKIP_REFETCH_MS = 30*1000;
+const _classSyncAt_ = Object.create(null);   // base -> waktu terakhir data lengkap dari server diterima
+const _classInflight_ = Object.create(null); // base -> { startedAt, p, bg, cancelled }
+function getClassDataShared_(base, opts){
+  opts = opts || {};
+  let inf = _classInflight_[base];
+  if(inf && (inf.cancelled || Date.now()-inf.startedAt > 60000 || opts.fresh)) inf = null;
+  if(inf){
+    if(!opts.bg) inf.bg = false; // pengguna butuh data ini -> jangan dihentikan lagi
+    return inf;
+  }
+  inf = { startedAt: Date.now(), p: null, bg: !!opts.bg, cancelled: false };
+  const cancelled = ()=>{
+    if(inf.bg && opts.seq !== undefined && opts.seq !== state.loadSeq){ inf.cancelled = true; return true; }
+    return inf.cancelled;
+  };
+  inf.p = batchGetClassData_(base, cancelled, !!opts.full).finally(()=>{ if(_classInflight_[base] === inf) delete _classInflight_[base]; });
+  _classInflight_[base] = inf;
+  return inf;
+}
 function clearClassState_(){
   // Kosongkan data kelas yang sedang tampil supaya data kelas SEBELUMNYA (mis. 1A) tidak pernah
   // ikut terlihat/terbawa saat kelas baru (mis. 1B) masih dimuat.
   state.students = []; state.matkul = []; state.scans = []; state.rekap = {}; state.libur = [];
   state.semesterStart = DEFAULT_SEMESTER_START;
 }
-async function loadClass(isAutoRetry){
+async function loadClass(isAutoRetry, force){
   const base = keyBase();
   const mySeq = ++state.loadSeq;
   if(isAutoRetry !== true) state.autoRetryCount = 0; // dibuka/ganti kelas oleh pengguna -> hitung ulang dari 0
   const superseded = ()=> mySeq !== state.loadSeq || base !== keyBase();
-  const fetchStartedAt = Date.now(); // dicatat SEBELUM request ke server -- lihat pemakaiannya di bawah
+  let fetchStartedAt = Date.now(); // dicatat SEBELUM request ke server -- lihat pemakaiannya di bawah (diganti waktu mulai request sebenarnya kalau request bersama dipakai)
   state.lastBulkHadir = null; // snapshot "Tandai Hadir Semua" cuma berlaku untuk kelas yang sama, buang saat pindah/buka kelas
   const cached = loadCachedClass(base);
   const cacheFresh = !!(cached && cached.savedAt && (Date.now()-cached.savedAt) < CACHE_FRESH_MS);
@@ -2875,13 +2902,22 @@ async function loadClass(isAutoRetry){
     state.semesterStart = cached.semesterStart || DEFAULT_SEMESTER_START;
     state.loading = false;
     state.refreshing = true; // data yang tampil sekarang masih dari cache lokal, belum tentu terbaru
+    if(force !== true && _classSyncAt_[base] && (Date.now()-_classSyncAt_[base]) < CLASS_SKIP_REFETCH_MS){
+      // Kelas ini baru saja disinkronkan dengan server: langsung tampil, tidak perlu ambil ulang.
+      state.refreshing = false;
+      render();
+      schedulePrefetchSiblings_(mySeq);
+      return;
+    }
   } else {
     state.loading = true;
     state.refreshing = false;
   }
   }
   render();
-  const [rosterRes, matkulRes, scansRes, rekapRes, semStartRes, liburRes] = await batchGetClassData_(base);
+  const _inf = getClassDataShared_(base, { fresh: isAutoRetry === true, full: (force === true || isAutoRetry === true) });
+  fetchStartedAt = _inf.startedAt; // waktu mulai request sebenarnya (penting untuk pengaman balapan edit lokal)
+  const [rosterRes, matkulRes, scansRes, rekapRes, semStartRes, liburRes] = await _inf.p;
   if(superseded()){
     // Pengguna sudah pindah ke kelas lain sebelum data ini selesai diambil -- buang hasil
     // ini supaya tidak menimpa data kelas yang sedang ditampilkan sekarang.
@@ -3107,7 +3143,7 @@ async function loadClass(isAutoRetry){
     return;
   }
   state.refreshing = false; // data terbaru (atau setidaknya percobaan mengambilnya) sudah selesai diproses
-  if(!(rekapRes && rekapRes.incomplete)) saveCachedClass(base); // jangan timpa cache yang baik dengan data separuh
+  if(!(rekapRes && rekapRes.incomplete)){ saveCachedClass(base); _classSyncAt_[base] = Date.now(); } // jangan timpa cache yang baik dengan data separuh
   render();
   schedulePrefetchSiblings_(mySeq);
 }
@@ -3135,7 +3171,7 @@ async function prefetchSiblings_(seq){
       const base = prodiKey+':'+k;
       const c = loadCachedClass(base);
       if(c && c.savedAt && (Date.now()-c.savedAt) < PREFETCH_MIN_AGE_MS) continue;
-      const r = await batchGetClassData_(base);
+      const r = await getClassDataShared_(base, { bg:true, seq }).p;
       if(seq !== state.loadSeq) break; // pengguna pindah kelas -- buang, jangan rebut bandwidth
       const [roster, matkul, scans, rekap, semStart, libur] = r;
       // Hanya simpan kalau data intinya berhasil diambil utuh -- kalau ada yang gagal, biarkan
@@ -3147,6 +3183,7 @@ async function prefetchSiblings_(seq){
           rekap: rekap.value || {}, semesterStart: semStart.value || (c&&c.semesterStart) || DEFAULT_SEMESTER_START,
           libur: libur.error ? ((c&&c.libur)||[]) : (libur.value || []), savedAt: Date.now(),
         }));
+        _classSyncAt_[base] = Date.now();
       }catch(e){ break; /* localStorage penuh -- berhenti */ }
     }
   }catch(e){ console.error('Pramuat kelas lain gagal (diabaikan):', e); }
@@ -3172,7 +3209,7 @@ function _pfTake_(k){
   delete _pf_[k];
   return (Date.now() - x.t < 60000) ? x.e : null;
 }
-async function batchGetClassData_(base){
+async function batchGetClassData_(base, cancelled, full){
   const keys = ['roster:'+base, 'matkul:'+base, 'scans:'+base, 'rekap:'+base, 'semesterStart:'+base, 'libur:'+base];
   try{
     // cache:'no-store' -- WAJIB, supaya browser tidak diam-diam menyajikan respons GET yang
@@ -3205,11 +3242,11 @@ async function batchGetClassData_(base){
         const rr = await _resolveRekapShards_(keys[3], rk.value);
         parsed[3] = rr.ok ? { found:true, value:rr.value, error:false } : { found:false, value:null, error:true };
       }
-      return await _enrichClassData_(base, parsed);
+      return await _enrichClassData_(base, parsed, cancelled, full);
     }
   }catch(e){ console.error('Batch load gagal, jatuh ke cara lama:', e); }
   // Fallback: backend belum mendukung ?keys= (Code.gs belum di-update) atau request batch gagal.
-  return _enrichClassData_(base, await Promise.all(keys.map(k=> safeGetRaw(k))));
+  return _enrichClassData_(base, await Promise.all(keys.map(k=> safeGetRaw(k))), cancelled, full);
 }
 async function _safeGetRawPlain_(key){
   const _pe = _pfTake_(key);
@@ -3425,7 +3462,7 @@ async function safeSaveRekapSessions_(applyFn){
   render();
   return await flushRekapOutbox_(base, Array.from(touched).filter(id=> typeof id==='string'));
 }
-async function fetchRekapSessions_(base, ids){
+async function fetchRekapSessions_(base, ids, cancelled){
   // PERBAIKAN "SEMUA SESI TIBA-TIBA TIDAK SINKRON": dulu satu permintaan yang gagal/ditolak
   // Apps Script (terlalu banyak permintaan bersamaan, URL kepanjangan, timeout) dianggap
   // "rekap sesi itu memang kosong" -> sesi tampil "Sudah direkap, TIDAK SINKRON" padahal datanya
@@ -3441,6 +3478,7 @@ async function fetchRekapSessions_(base, ids){
   if(cur.length) chunks.push(cur);
   const sleep = ms=> new Promise(r=> setTimeout(r, ms));
   async function doChunk(ch){
+    if(cancelled && cancelled()){ ch.forEach(id=> failed.push(id)); return; }
     let pending = ch.slice();
     // pakai data pramuat dari server dulu (kalau ada); sisanya baru diambil lewat request
     pending = pending.filter(id=>{
@@ -3453,6 +3491,7 @@ async function fetchRekapSessions_(base, ids){
     });
     for(let attempt=0; attempt<3 && pending.length; attempt++){
       if(attempt) await sleep(600*attempt);
+      if(cancelled && cancelled()) break;
       const keys = pending.map(id=> _rekapSesKey_(base,id));
       const next = [];
       try{
@@ -3479,7 +3518,7 @@ async function fetchRekapSessions_(base, ids){
     pending.forEach(id=> failed.push(id));
   }
   const queue = chunks.slice();
-  await Promise.all(Array.from({length: Math.min(3, queue.length)}, async ()=>{
+  await Promise.all(Array.from({length: Math.min(5, queue.length)}, async ()=>{
     while(queue.length) await doChunk(queue.shift());
   }));
   return { out, failed };
@@ -3505,7 +3544,14 @@ async function _resolveArrShards_(key, value){
 }
 // Dipanggil oleh batchGetClassData_: lengkapi data kelas dengan shard array + rekap per-sesi +
 // antrean kirim-ulang, dan turunkan status "direkap" dari ada-tidaknya isi rekap.
-async function _enrichClassData_(base, parsed){
+// Sinkron rekap PENUH (semua sesi diambil ulang) dilakukan paling sering tiap 15 menit per kelas.
+// Di antara itu, hanya sesi yang baru/belum direkap/21 hari terakhir/belum ada di cache yang diambil
+// -- sesi lama yang sudah direkap dipakai dari cache. Ini mengurangi belasan request jadi 1-2.
+const REKAP_FULL_SYNC_MS_ = 15*60*1000;
+const REKAP_RECENT_DAYS_ = 21;
+function _rekapFullAt_(base){ try{ return Number(localStorage.getItem('absensi_rekapfull_v1:'+base))||0; }catch(e){ return 0; } }
+function _rekapFullMark_(base){ try{ localStorage.setItem('absensi_rekapfull_v1:'+base, String(Date.now())); }catch(e){} }
+async function _enrichClassData_(base, parsed, cancelled, full){
   try{
     const keys = ['roster:'+base, 'matkul:'+base, 'scans:'+base, 'rekap:'+base, 'semesterStart:'+base, 'libur:'+base];
     for(const i of [0,1,2,5]){
@@ -3541,8 +3587,22 @@ async function _enrichClassData_(base, parsed){
         legacy = r1.found ? { found:true, value:r1.value, error:false } : { found:false, value:null, error:false };
       }
     }
-    const { out, failed } = scanIds.length ? await fetchRekapSessions_(base, scanIds) : { out:{}, failed:[] };
+    const doFull = !!full || !Object.keys(cachedRekap).length || (Date.now() - _rekapFullAt_(base)) > REKAP_FULL_SYNC_MS_;
+    const _cut = new Date(Date.now() - REKAP_RECENT_DAYS_*86400000).toISOString().slice(0,10);
+    const skipIds = new Set();
+    let idsToFetch = scanIds;
+    if(!doFull){
+      idsToFetch = [];
+      scansP.value.forEach(sc=>{
+        if(!sc || !sc.id) return;
+        const hasCache = cachedRekap[sc.id] && Object.keys(cachedRekap[sc.id]).length;
+        const recent = !sc.tanggal || String(sc.tanggal).slice(0,10) >= _cut;
+        if(hasCache && sc.direkap && !recent) skipIds.add(sc.id); else idsToFetch.push(sc.id);
+      });
+    }
+    const { out, failed } = idsToFetch.length ? await fetchRekapSessions_(base, idsToFetch, cancelled) : { out:{}, failed:[] };
     const merged = legacy.error ? { ...cachedRekap } : { ...(legacy.value || {}) };
+    skipIds.forEach(id=>{ merged[id] = cachedRekap[id]; });
     failed.forEach(id=>{ if(cachedRekap[id]) merged[id] = cachedRekap[id]; });
     Object.keys(out).forEach(id=>{
       const pl = out[id];
@@ -3570,6 +3630,7 @@ async function _enrichClassData_(base, parsed){
     stillMissing = stillMissing.filter(id=> _kosong(id));
     stillMissing.forEach(id=>{ if(cachedRekap[id] && Object.keys(cachedRekap[id]).length) merged[id] = cachedRekap[id]; });
     const incomplete = failed.length > 0 || stillMissing.length > 0 || !!legacy.error;
+    if(doFull && !incomplete) _rekapFullMark_(base);
     parsed[3] = { found:true, value:merged, error:false, incomplete };
     scansP.value.forEach(sc=>{
       if(sc && !sc.direkap && merged[sc.id] && Object.keys(merged[sc.id]).length) sc.direkap = true;

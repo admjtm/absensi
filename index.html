@@ -3154,11 +3154,11 @@ async function loadClass(isAutoRetry, force){
 // Hasilnya, waktu pengguna pindah kelas, datanya sudah ada dan langsung tampil. Pramuat TIDAK
 // menyentuh tampilan/state sama sekali (hanya menulis cache kelas LAIN) dan langsung berhenti
 // kalau pengguna pindah kelas (pemuatan sungguhan didahulukan).
-const PREFETCH_MIN_AGE_MS = 3*60*1000; // kelas yang cache-nya lebih baru dari ini tidak diambil ulang
+const PREFETCH_MIN_AGE_MS = 3*60*1000; // (tidak dipakai lagi) // kelas yang cache-nya lebih baru dari ini tidak diambil ulang
 let _prefetchRunning_ = false;
 function schedulePrefetchSiblings_(seq){
   if(_prefetchRunning_) return;
-  setTimeout(()=>{ prefetchSiblings_(seq); }, 800);
+  setTimeout(()=>{ prefetchSiblings_(seq); }, 6000);
 }
 async function prefetchSiblings_(seq){
   if(_prefetchRunning_ || seq !== state.loadSeq) return;
@@ -3166,11 +3166,16 @@ async function prefetchSiblings_(seq){
   try{
     const prodiKey = state.prodi;
     const list = (currentProdi().kelas || []).filter(k=> k !== state.kelas);
+    let _prefetchCount = 0;
     for(const k of list){
       if(seq !== state.loadSeq || state.prodi !== prodiKey || document.hidden || navigator.onLine===false) break;
       const base = prodiKey+':'+k;
       const c = loadCachedClass(base);
-      if(c && c.savedAt && (Date.now()-c.savedAt) < PREFETCH_MIN_AGE_MS) continue;
+      // Pramuat HANYA untuk kelas yang belum punya cache sama sekali (kelas yang sudah punya cache
+      // tampil instan dan disegarkan saat dibuka). Sebelumnya semua kelas diambil terus-menerus,
+      // membebani Google Apps Script dan memperlambat kelas yang sedang dibuka.
+      if(c && c.savedAt) continue;
+      if(++_prefetchCount >= 4) break; // maksimal 3 kelas per sekali jalan
       const r = await getClassDataShared_(base, { bg:true, seq }).p;
       if(seq !== state.loadSeq) break; // pengguna pindah kelas -- buang, jangan rebut bandwidth
       const [roster, matkul, scans, rekap, semStart, libur] = r;

@@ -3486,8 +3486,14 @@ async function fetchRekapSessions_(base, ids, cancelled){
       if(!pe) return true;
       if(pe.found && pe.value){
         try{ out[id] = (typeof pe.value==='string') ? JSON.parse(pe.value) : pe.value; }catch(x){ return true; }
+        return false;
       }
-      return false;
+      // PERBAIKAN "SUDAH DIREKAP TAPI STATUS 'SEDANG DIREKAP' & ISI REKAP ALFA SEMUA":
+      // Pramuat dari server (expand=1) yang berisi "tidak ada" (found:false) DULU dipercaya begitu
+      // saja -> sesi dianggap belum pernah direkap walau datanya ada di server (pramuat bisa
+      // terpotong/tidak lengkap). Sekarang "tidak ada" dari pramuat TIDAK dipercaya: diambil ulang
+      // lewat request langsung. Hanya jawaban langsung dari server yang menentukan.
+      return true;
     });
     for(let attempt=0; attempt<3 && pending.length; attempt++){
       if(attempt) await sleep(600*attempt);

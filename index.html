@@ -2853,6 +2853,11 @@ document.addEventListener('DOMContentLoaded', ()=>{ const d=document.createEleme
 // 3) Pramuat kelas lain otomatis dihentikan begitu pengguna membuka kelas, supaya tidak
 //    berebut dengan Google Apps Script yang kapasitasnya terbatas.
 const CLASS_SKIP_REFETCH_MS = 30*1000;
+// Snapshot LENGKAP per kelas di MEMORI (selama halaman terbuka). Kelas yang sudah pernah selesai
+// dimuat langsung tampil utuh saat dibuka lagi (tanpa layar "memuat"). Kalau snapshot sudah lebih
+// tua dari MEM_REFRESH_MS, data disegarkan DIAM-DIAM di belakang layar (tanpa banner/pesan).
+const MEM_REFRESH_MS = 2*60*1000;
+const _classMem_ = Object.create(null);
 const _classSyncAt_ = Object.create(null);   // base -> waktu terakhir data lengkap dari server diterima
 const _classInflight_ = Object.create(null); // base -> { startedAt, p, bg, cancelled }
 function getClassDataShared_(base, opts){
@@ -2890,10 +2895,33 @@ async function loadClass(isAutoRetry, force){
   state.lastBulkHadir = null; // snapshot "Tandai Hadir Semua" cuma berlaku untuk kelas yang sama, buang saat pindah/buka kelas
   const cached = loadCachedClass(base);
   const cacheFresh = !!(cached && cached.savedAt && (Date.now()-cached.savedAt) < CACHE_FRESH_MS);
+  if(isAutoRetry !== true && state.loadedBase && state.loadedOk && state.loadedBase !== base){
+    // simpan kondisi LENGKAP kelas yang baru ditinggalkan (sudah selesai dimuat) ke memori
+    _classMem_[state.loadedBase] = { students:state.students, matkul:state.matkul, scans:state.scans, rekap:state.rekap,
+      libur:state.libur, semesterStart:state.semesterStart, at:state.loadedAt || Date.now() };
+  }
+  const mem = (isAutoRetry !== true && force !== true) ? _classMem_[base] : null;
+  if(isAutoRetry !== true){ state.loadedBase = base; state.loadedOk = false; state.scansLoadError = false; }
   if(isAutoRetry === true){
     // Muat ulang otomatis karena data tadi belum lengkap: tampilan yang ada dibiarkan (tidak dikosongkan).
-    state.loading = false; state.refreshing = true;
+    state.loading = false; state.refreshing = !state.silentLoad;
+  } else if(mem){
+    // Kelas ini sudah pernah dimuat lengkap di sesi ini -> tampil LANGSUNG, tidak ada layar memuat.
+    clearClassState_();
+    state.students = mem.students; state.matkul = mem.matkul; state.scans = mem.scans;
+    state.rekap = mem.rekap; state.libur = mem.libur; state.semesterStart = mem.semesterStart;
+    normalizeMatkulHari();
+    state.loading = false; state.refreshing = false;
+    state.loadedOk = true; state.loadedAt = mem.at;
+    if((Date.now() - mem.at) < MEM_REFRESH_MS){
+      state.silentLoad = false;
+      render();
+      schedulePrefetchSiblings_(mySeq);
+      return;
+    }
+    state.silentLoad = true; // segarkan diam-diam di belakang layar
   } else {
+  state.silentLoad = false;
   clearClassState_();
   if(cached && cacheFresh){
     state.students = cached.students || [];
@@ -2942,7 +2970,7 @@ async function loadClass(isAutoRetry, force){
         state.matkul = pMatkul.value; normalizeMatkulHari();
       }
       if(pLibur && pLibur.found && Array.isArray(pLibur.value)) state.libur = pLibur.value;
-      state.loading = false; state.refreshing = true;
+      state.loading = false; state.refreshing = !state.silentLoad;
       render();
       saveCachedClass(base); // daftar scan terbaru langsung masuk cache -> pembukaan berikutnya sudah benar
     }catch(e){ console.error('applyPartial gagal (diabaikan):', e); }
@@ -3163,17 +3191,20 @@ async function loadClass(isAutoRetry, force){
 
   if(superseded()) return; // jangan sentuh tampilan/cache kalau sudah pindah kelas
   state.loading = false;
-  if(rekapRes && rekapRes.incomplete && (state.autoRetryCount||0) < 3){
+  if(((rekapRes && rekapRes.incomplete) || scansRes.error) && (state.autoRetryCount||0) < 3){
     // Sebagian rekap belum berhasil diambil dari server (biasanya gangguan sesaat). JANGAN dulu
     // dianggap "tidak sinkron" dan JANGAN disimpan ke cache: tetap berstatus "menyegarkan" lalu
     // ambil ulang otomatis beberapa detik lagi.
     state.autoRetryCount = (state.autoRetryCount||0) + 1;
-    state.refreshing = true;
+    state.refreshing = !state.silentLoad;
     render();
     setTimeout(()=>{ if(mySeq === state.loadSeq) loadClass(true); }, 2000 * state.autoRetryCount);
     return;
   }
   state.refreshing = false; // data terbaru (atau setidaknya percobaan mengambilnya) sudah selesai diproses
+  state.silentLoad = false;
+  state.scansLoadError = !!scansRes.error; // daftar scan gagal dimuat -> JANGAN tampilkan "tidak ada scan"
+  state.loadedBase = base; state.loadedOk = !scansRes.error; state.loadedAt = Date.now();
   if(!(rekapRes && rekapRes.incomplete)){ saveCachedClass(base); _classSyncAt_[base] = Date.now(); } // jangan timpa cache yang baik dengan data separuh
   render();
   schedulePrefetchSiblings_(mySeq);
@@ -5001,8 +5032,8 @@ function renderUpload(){
     ${sorted.length ? `<div class="scan-grid">${cards}</div>` : `
       <div class="empty-state">
         <div class="glyph">&#128247;</div>
-        <h3>${state.refreshing ? 'Memperbarui data dari server&hellip;' : (sortedAllScans.length ? 'Tidak ada scan di minggu ini' : 'Belum ada scan diunggah')}</h3>
-        <p>${state.refreshing ? 'Tunggu sebentar, memuat data.' : sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
+        <h3>${state.scansLoadError ? 'Data belum berhasil dimuat' : state.refreshing ? 'Memperbarui data dari server&hellip;' : (sortedAllScans.length ? 'Tidak ada scan di minggu ini' : 'Belum ada scan diunggah')}</h3>
+        <p>${state.scansLoadError ? 'Koneksi ke server bermasalah. <button class="btn btn-sm" onclick="window.__reloadClass_()">&#8635; Muat ulang</button>' : state.refreshing ? 'Tunggu sebentar, memuat data.' : sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
       </div>`}
   </div>
   ${liburPanel}`;
@@ -5454,6 +5485,7 @@ function renderRekap(){
     </div>
     ${weekNavHtml}
     ${sorted.length ? `<table><thead><tr><th>Tanggal</th><th>Mata Kuliah</th><th style="width:200px;">Status</th><th style="width:260px;">Aksi</th></tr></thead><tbody>${listRows}</tbody></table>` :
+      state.scansLoadError ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Data belum berhasil dimuat</h3><p>Koneksi ke server bermasalah. <button class="btn btn-sm" onclick="window.__reloadClass_()">&#8635; Muat ulang</button></p></div>` :
       state.refreshing ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Memperbarui data dari server&hellip;</h3><p>Tunggu sebentar, memuat data.</p></div>` :
       total ? `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Tidak ada scan di minggu ini</h3><p>Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.</p></div>` :
       `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Belum ada scan</h3><p>Rekap akan muncul setelah ketua kelas mengunggah scan absensi.</p></div>`}

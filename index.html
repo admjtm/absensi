@@ -590,6 +590,10 @@
 .spin-glyph{ display:inline-block; animation:spinGlyph 0.9s linear infinite; transform-origin:50% 50%; }
 @keyframes spinGlyph{ from{ transform:rotate(0deg); } to{ transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce){ .spin-glyph{ animation-duration:2.5s; } }
+
+.img-loading{ padding:36px 12px; text-align:center; color:var(--ink-soft); font-size:13px; }
+.img-loading .spin-glyph{ font-size:22px; display:inline-block; margin-bottom:6px; }
+.img-loading button, .img-loading a{ margin:6px 4px 0; }
 </style>
 </head>
 <body>
@@ -3212,6 +3216,7 @@ async function loadClass(isAutoRetry, force){
   if(!(rekapRes && rekapRes.incomplete)){ saveCachedClass(base); _classSyncAt_[base] = Date.now(); } // jangan timpa cache yang baik dengan data separuh
   render();
   schedulePrefetchSiblings_(mySeq);
+  setTimeout(warmScanImages_, 1200);
 }
 
 // ===== PRAMUAT KELAS LAIN DI BELAKANG LAYAR =====
@@ -5001,7 +5006,7 @@ function renderUpload(){
 
   const cards = sorted.map(sc=>`
     <div class="scan-card">
-      ${sc.manual ? `<div class="scan-thumb" style="display:flex; align-items:center; justify-content:center; text-align:center; background:var(--paper); color:var(--ink-soft); font-size:11px; padding:8px;">${state.role==='admin' ? '&#9997;<br>Diisi manual<br>(tanpa dokumen)' : 'Tidak ada<br>dokumen'}</div>` : `<img class="scan-thumb" src="${sc.dataUrl}" data-view-image="${sc.id}" alt="Scan absensi ${escapeHtml(sc.matkulNama)}">`}
+      ${sc.manual ? `<div class="scan-thumb" style="display:flex; align-items:center; justify-content:center; text-align:center; background:var(--paper); color:var(--ink-soft); font-size:11px; padding:8px;">${state.role==='admin' ? '&#9997;<br>Diisi manual<br>(tanpa dokumen)' : 'Tidak ada<br>dokumen'}</div>` : `<img class="scan-thumb" src="${driveThumb_(sc.dataUrl, 400)}" data-full="${sc.dataUrl}" loading="lazy" decoding="async" onerror="if(!this.dataset.f){this.dataset.f=1;this.src=this.dataset.full;}" data-view-image="${sc.id}" alt="Scan absensi ${escapeHtml(sc.matkulNama)}">`}
       <div class="scan-meta">
         <p class="mk">${escapeHtml(sc.matkulNama)}</p>
         <p class="dt" style="margin:0 0 2px;" title="Tanggal perkuliahan">Kuliah: ${formatDate(sc.tanggal)}</p>
@@ -5949,6 +5954,40 @@ const imgZoomLevels = {};
 // imgZoomLevels) -- supaya lembar absen yang difoto miring/menyamping bisa diputar tegak
 // dulu sebelum dibaca/di-zoom. Sama seperti zoom, ini murni di memori & reset saat reload.
 const imgRotations = {};
+// Foto scan disimpan sebagai link thumbnail Google Drive (...&sz=w1600). Ukuran besar itu LAMBAT
+// dibuat oleh Drive. Untuk tampilan awal dipakai versi kecil (cepat), lalu versi besar dimuat
+// di belakang layar dan diganti otomatis begitu siap.
+function driveThumb_(url, w){
+  try{
+    const u = String(url||'');
+    if(u.indexOf('drive.google.com/thumbnail')<0) return u;
+    return /([?&])sz=w\d+/.test(u) ? u.replace(/([?&])sz=w\d+/, '$1sz=w'+w) : u;
+  }catch(e){ return url; }
+}
+// Pramuat foto scan terbaru (yang belum direkap lebih dulu) ke cache browser, pelan-pelan (2 sekaligus),
+// supaya saat "Isi rekap"/"Lihat scan" dibuka, fotonya sudah siap.
+const _warmed_ = new Set(); const _warmQ_ = []; let _warmBusy_ = 0;
+function pumpWarm_(){
+  while(_warmBusy_ < 2 && _warmQ_.length){
+    const u = _warmQ_.shift(); _warmBusy_++;
+    const im = new Image();
+    const done = ()=>{ _warmBusy_--; setTimeout(pumpWarm_, 150); };
+    im.onload = done;
+    im.onerror = ()=>{ _warmed_.delete(u); done(); };
+    im.src = u;
+  }
+}
+function warmScanImages_(){
+  try{
+    if(document.hidden || navigator.onLine===false) return;
+    if(navigator.connection && navigator.connection.saveData) return;
+    const list = (state.scans||[]).filter(sc=> sc && sc.dataUrl && !sc.manual)
+      .sort((a,b)=> (a.direkap?1:0)-(b.direkap?1:0) || String(b.tanggal).localeCompare(String(a.tanggal)))
+      .slice(0, 16);
+    list.forEach(sc=>{ const u = driveThumb_(sc.dataUrl, 640); if(!_warmed_.has(u)){ _warmed_.add(u); _warmQ_.push(u); } });
+    pumpWarm_();
+  }catch(e){}
+}
 function renderZoomableImage(dataUrl, alt, uid){
   const z = imgZoomLevels[uid] || 1;
   const rot = imgRotations[uid] || 0;
@@ -5964,8 +6003,9 @@ function renderZoomableImage(dataUrl, alt, uid){
       <span class="note img-zoom-hint">Cubit (pinch) atau klik dobel foto untuk zoom</span>
     </div>
     <div class="img-zoom-viewport" id="imgZoomViewport_${uid}">
+      <div class="img-loading" id="imgLoading_${uid}"><div class="spin-glyph">&#8635;</div><div>Memuat foto&hellip;</div></div>
       <div class="img-zoom-stage" id="imgZoomStage_${uid}" style="position:relative;">
-        <img class="img-zoom-target" id="imgZoomTarget_${uid}" src="${dataUrl}" alt="${escapeHtml(alt)}" style="width:${Math.round(z*100)}%; max-width:none;">
+        <img class="img-zoom-target" id="imgZoomTarget_${uid}" src="${driveThumb_(dataUrl, 640)}" data-full="${dataUrl}" alt="${escapeHtml(alt)}" style="width:${Math.round(z*100)}%; max-width:none;">
       </div>
     </div>`;
 }
@@ -6020,7 +6060,42 @@ function attachImgZoomHandlers(root, uid){
   if(btnRotR) btnRotR.addEventListener('click', ()=> setRotation((imgRotations[uid]||0)+90));
   const img = root.querySelector('#imgZoomTarget_'+uid);
   if(img){
-    if(img.complete) layoutImgZoom(uid); else img.addEventListener('load', ()=> layoutImgZoom(uid));
+    const loader = root.querySelector('#imgLoading_'+uid);
+    const fullUrl = img.getAttribute('data-full') || img.src;
+    let tries = 0, fullStarted = false;
+    const bust = (u)=> u + (u.indexOf('?')>=0 ? '&' : '?') + 'r=' + Date.now();
+    const showFail = ()=>{
+      if(!loader) return;
+      loader.style.display = 'block';
+      loader.innerHTML = '<div>Foto belum berhasil dimuat.</div><button type="button" class="btn btn-sm" data-img-retry="1">&#8635; Coba lagi</button><a class="btn btn-sm btn-ghost" target="_blank" rel="noopener" href="'+fullUrl.replace(/"/g,'&quot;')+'">Buka di tab baru</a>';
+      const b = loader.querySelector('[data-img-retry]');
+      if(b) b.addEventListener('click', ()=>{
+        tries = 0; fullStarted = false;
+        loader.innerHTML = '<div class="spin-glyph">&#8635;</div><div>Memuat foto&hellip;</div>';
+        img.src = bust(img.getAttribute('src') || fullUrl);
+      });
+    };
+    const upgradeToFull = ()=>{
+      if(fullStarted || !fullUrl || img.getAttribute('src') === fullUrl) return;
+      fullStarted = true;
+      const big = new Image();
+      big.onload = ()=>{ img.src = fullUrl; };           // sudah ada di cache -> langsung ganti
+      big.onerror = ()=>{ /* versi kecil tetap dipakai */ };
+      big.src = fullUrl;
+    };
+    img.addEventListener('load', ()=>{
+      if(loader) loader.style.display = 'none';
+      layoutImgZoom(uid);
+      upgradeToFull();
+    });
+    img.addEventListener('error', ()=>{
+      tries++;
+      if(tries <= 3){
+        // Drive kadang menolak/lambat sesaat -> coba lagi otomatis dengan jeda bertambah
+        setTimeout(()=>{ if(document.body.contains(img)) img.src = bust(tries === 3 ? fullUrl : (img.getAttribute('src') || fullUrl)); }, 700 * tries);
+      } else showFail();
+    });
+    if(img.complete && img.naturalWidth){ if(loader) loader.style.display = 'none'; layoutImgZoom(uid); upgradeToFull(); }
     const vp = root.querySelector('#imgZoomViewport_'+uid);
     if(vp && typeof ResizeObserver !== 'undefined'){
       let lastW = vp.clientWidth;

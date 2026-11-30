@@ -5002,7 +5002,7 @@ function renderUpload(){
       <div class="empty-state">
         <div class="glyph">&#128247;</div>
         <h3>${state.refreshing ? 'Memperbarui data dari server&hellip;' : (sortedAllScans.length ? 'Tidak ada scan di minggu ini' : 'Belum ada scan diunggah')}</h3>
-        <p>${state.refreshing ? 'Tunggu sebentar &mdash; ini BUKAN berarti scan belum diunggah.' : sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
+        <p>${state.refreshing ? 'Tunggu sebentar, memuat data.' : sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
       </div>`}
   </div>
   ${liburPanel}`;
@@ -5454,7 +5454,7 @@ function renderRekap(){
     </div>
     ${weekNavHtml}
     ${sorted.length ? `<table><thead><tr><th>Tanggal</th><th>Mata Kuliah</th><th style="width:200px;">Status</th><th style="width:260px;">Aksi</th></tr></thead><tbody>${listRows}</tbody></table>` :
-      state.refreshing ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Memperbarui data dari server&hellip;</h3><p>Tunggu sebentar &mdash; ini BUKAN berarti scan belum diunggah.</p></div>` :
+      state.refreshing ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Memperbarui data dari server&hellip;</h3><p>Tunggu sebentar, memuat data.</p></div>` :
       total ? `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Tidak ada scan di minggu ini</h3><p>Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.</p></div>` :
       `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Belum ada scan</h3><p>Rekap akan muncul setelah ketua kelas mengunggah scan absensi.</p></div>`}
   </div>`;

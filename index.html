@@ -586,6 +586,10 @@
     .rekap-pane-form td > div[style*="align-items:center"]{ gap:2px !important; }
     .rekap-pane-form td span[style*="white-space:nowrap"]{ font-size:9px !important; }
   }
+
+.spin-glyph{ display:inline-block; animation:spinGlyph 0.9s linear infinite; transform-origin:50% 50%; }
+@keyframes spinGlyph{ from{ transform:rotate(0deg); } to{ transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce){ .spin-glyph{ animation-duration:2.5s; } }
 </style>
 </head>
 <body>
@@ -4255,7 +4259,7 @@ function render(){
     ${renderTabnav()}
     ${state.refreshing ? `
       <div class="panel" style="padding:10px 16px; margin-bottom:14px; display:flex; align-items:center; gap:10px; border-left:3px solid var(--accent);">
-        <span class="mono" style="font-size:16px; line-height:1;">&#8635;</span>
+        <span class="mono spin-glyph" style="font-size:16px; line-height:1;">&#8635;</span>
         <span style="font-size:12.5px; color:var(--ink-soft);">${(state.autoRetryCount||0)>0 ? 'Sebagian data rekap belum berhasil dimuat dari server &mdash; mencoba lagi otomatis&hellip; tabel di bawah ini belum final, jangan dijadikan acuan dulu.' : 'Menyegarkan data terbaru dari server&hellip; status kehadiran/rekap di bawah ini bisa berubah sebentar lagi kalau ada rekapan yang baru masuk dari perangkat lain.'}</span>
       </div>` : ''}
     ${(state.loading && state.tab!=='sp') ? '<div class="panel"><div class="empty-state"><div class="glyph">&#9203;</div><p>Memuat data kelas&hellip;</p></div></div>' : renderTabContent()}
@@ -5031,7 +5035,7 @@ function renderUpload(){
     ${uploadGridWeekNavHtml}
     ${sorted.length ? `<div class="scan-grid">${cards}</div>` : `
       <div class="empty-state">
-        <div class="glyph">&#128247;</div>
+        <div class="glyph">${state.refreshing ? '<span class="spin-glyph">&#8635;</span>' : '&#128247;'}</div>
         <h3>${state.scansLoadError ? 'Data belum berhasil dimuat' : state.refreshing ? 'Memperbarui data dari server&hellip;' : (sortedAllScans.length ? 'Tidak ada scan di minggu ini' : 'Belum ada scan diunggah')}</h3>
         <p>${state.scansLoadError ? 'Koneksi ke server bermasalah. <button class="btn btn-sm" onclick="window.__reloadClass_()">&#8635; Muat ulang</button>' : state.refreshing ? 'Tunggu sebentar, memuat data.' : sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
       </div>`}
@@ -5486,7 +5490,7 @@ function renderRekap(){
     ${weekNavHtml}
     ${sorted.length ? `<table><thead><tr><th>Tanggal</th><th>Mata Kuliah</th><th style="width:200px;">Status</th><th style="width:260px;">Aksi</th></tr></thead><tbody>${listRows}</tbody></table>` :
       state.scansLoadError ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Data belum berhasil dimuat</h3><p>Koneksi ke server bermasalah. <button class="btn btn-sm" onclick="window.__reloadClass_()">&#8635; Muat ulang</button></p></div>` :
-      state.refreshing ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Memperbarui data dari server&hellip;</h3><p>Tunggu sebentar, memuat data.</p></div>` :
+      state.refreshing ? `<div class="empty-state"><div class="glyph"><span class="spin-glyph">&#8635;</span></div><h3>Memperbarui data dari server&hellip;</h3><p>Tunggu sebentar, memuat data.</p></div>` :
       total ? `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Tidak ada scan di minggu ini</h3><p>Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.</p></div>` :
       `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Belum ada scan</h3><p>Rekap akan muncul setelah ketua kelas mengunggah scan absensi.</p></div>`}
   </div>`;

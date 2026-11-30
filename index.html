@@ -2863,12 +2863,15 @@ function getClassDataShared_(base, opts){
     if(!opts.bg) inf.bg = false; // pengguna butuh data ini -> jangan dihentikan lagi
     return inf;
   }
-  inf = { startedAt: Date.now(), p: null, bg: !!opts.bg, cancelled: false };
+  inf = { startedAt: Date.now(), p: null, bg: !!opts.bg, cancelled: false, partialData: null, listeners: [] };
   const cancelled = ()=>{
     if(inf.bg && opts.seq !== undefined && opts.seq !== state.loadSeq){ inf.cancelled = true; return true; }
     return inf.cancelled;
   };
-  inf.p = batchGetClassData_(base, cancelled, !!opts.full).finally(()=>{ if(_classInflight_[base] === inf) delete _classInflight_[base]; });
+  inf.p = batchGetClassData_(base, cancelled, !!opts.full, function(parsed){
+    inf.partialData = parsed;
+    inf.listeners.slice().forEach(function(f){ try{ f(parsed); }catch(e){ console.error(e); } });
+  }).finally(()=>{ if(_classInflight_[base] === inf) delete _classInflight_[base]; });
   _classInflight_[base] = inf;
   return inf;
 }
@@ -2917,6 +2920,34 @@ async function loadClass(isAutoRetry, force){
   render();
   const _inf = getClassDataShared_(base, { fresh: isAutoRetry === true, full: (force === true || isAutoRetry === true) });
   fetchStartedAt = _inf.startedAt; // waktu mulai request sebenarnya (penting untuk pengaman balapan edit lokal)
+  // TAHAP 1 (cepat): begitu daftar scan/mahasiswa/matkul dari server tiba (1 request kecil), langsung
+  // ditampilkan -- TIDAK menunggu rekap per-sesi (tahap 2). Status rekap sementara dihitung dari
+  // rekap yang sudah ada di perangkat ini; selama tahap 2 berjalan tampil "Memeriksa..." (bukan
+  // "Tidak ada scan"/"Sedang direkap") supaya tidak menimbulkan salah paham.
+  const applyPartial = (parsed)=>{
+    try{
+      if(superseded()) return;
+      const [pRoster, pMatkul, pScans, , , pLibur] = parsed;
+      if(!pScans || pScans.error || !Array.isArray(pScans.value)) return;
+      if(state.rekapDirtyAt <= fetchStartedAt){
+        const list = _pmMergeInto_(base, pScans.value);
+        list.forEach(sc=>{ if(sc && !sc.direkap && state.rekap[sc.id] && Object.keys(state.rekap[sc.id]).length) sc.direkap = true; });
+        state.scans = list;
+        if(state.draftManual && !state.scans.some(s=>s.id===state.draftManual.id)) state.scans.push(state.draftManual);
+      }
+      if(pRoster && pRoster.found && Array.isArray(pRoster.value) && state.rosterDirtyAt <= fetchStartedAt){
+        state.students = pRoster.value.slice().sort((a,b)=> String(a.nim).localeCompare(String(b.nim), undefined, {numeric:true}));
+      }
+      if(pMatkul && pMatkul.found && Array.isArray(pMatkul.value) && state.matkulDirtyAt <= fetchStartedAt){
+        state.matkul = pMatkul.value; normalizeMatkulHari();
+      }
+      if(pLibur && pLibur.found && Array.isArray(pLibur.value)) state.libur = pLibur.value;
+      state.loading = false; state.refreshing = true;
+      render();
+      saveCachedClass(base); // daftar scan terbaru langsung masuk cache -> pembukaan berikutnya sudah benar
+    }catch(e){ console.error('applyPartial gagal (diabaikan):', e); }
+  };
+  if(_inf.partialData) applyPartial(_inf.partialData); else _inf.listeners.push(applyPartial);
   const [rosterRes, matkulRes, scansRes, rekapRes, semStartRes, liburRes] = await _inf.p;
   if(superseded()){
     // Pengguna sudah pindah ke kelas lain sebelum data ini selesai diambil -- buang hasil
@@ -3214,7 +3245,7 @@ function _pfTake_(k){
   delete _pf_[k];
   return (Date.now() - x.t < 60000) ? x.e : null;
 }
-async function batchGetClassData_(base, cancelled, full){
+async function batchGetClassData_(base, cancelled, full, onPartial){
   const keys = ['roster:'+base, 'matkul:'+base, 'scans:'+base, 'rekap:'+base, 'semesterStart:'+base, 'libur:'+base];
   try{
     // cache:'no-store' -- WAJIB, supaya browser tidak diam-diam menyajikan respons GET yang
@@ -3222,7 +3253,7 @@ async function batchGetClassData_(base, cancelled, full){
     // rekap, perangkat yang sama (atau tab lain) bisa saja menerima balikan cache lama yang
     // belum ada rekapnya -- inilah salah satu sebab status kehadiran sempat tampil "Alpa semua"
     // padahal sudah direkap, sampai cache browser itu akhirnya kedaluwarsa.
-    const res = await _fetchT_(SHEETS_API_URL + '?keys=' + encodeURIComponent(keys.join(',')) + '&expand=1', { cache:'no-store' });
+    const res = await _fetchT_(SHEETS_API_URL + '?keys=' + encodeURIComponent(keys.join(',')) + (onPartial ? '' : '&expand=1'), { cache:'no-store' });
     const r = await res.json();
     if(r && r.values){
       Object.keys(r.values).forEach(k=>{ if(keys.indexOf(k)<0 && r.values[k]) _pfPut_(k, r.values[k]); });
@@ -3242,16 +3273,11 @@ async function batchGetClassData_(base, cancelled, full){
         return { found:false, value:null, error:false };
       };
       const parsed = keys.map(parse);
-      const rk = parsed[3]; // 'rekap:'+base
-      if(rk.found && rk.value && rk.value.__rekapShards){
-        const rr = await _resolveRekapShards_(keys[3], rk.value);
-        parsed[3] = rr.ok ? { found:true, value:rr.value, error:false } : { found:false, value:null, error:true };
-      }
-      return await _enrichClassData_(base, parsed, cancelled, full);
+      return await _enrichClassData_(base, parsed, cancelled, full, onPartial);
     }
   }catch(e){ console.error('Batch load gagal, jatuh ke cara lama:', e); }
   // Fallback: backend belum mendukung ?keys= (Code.gs belum di-update) atau request batch gagal.
-  return _enrichClassData_(base, await Promise.all(keys.map(k=> safeGetRaw(k))), cancelled, full);
+  return _enrichClassData_(base, await Promise.all(keys.map(k=> safeGetRaw(k))), cancelled, full, onPartial);
 }
 async function _safeGetRawPlain_(key){
   const _pe = _pfTake_(key);
@@ -3562,7 +3588,7 @@ const REKAP_FULL_SYNC_MS_ = 15*60*1000;
 const REKAP_RECENT_DAYS_ = 21;
 function _rekapFullAt_(base){ try{ return Number(localStorage.getItem('absensi_rekapfull_v1:'+base))||0; }catch(e){ return 0; } }
 function _rekapFullMark_(base){ try{ localStorage.setItem('absensi_rekapfull_v1:'+base, String(Date.now())); }catch(e){} }
-async function _enrichClassData_(base, parsed, cancelled, full){
+async function _enrichClassData_(base, parsed, cancelled, full, onPartial){
   try{
     const keys = ['roster:'+base, 'matkul:'+base, 'scans:'+base, 'rekap:'+base, 'semesterStart:'+base, 'libur:'+base];
     for(const i of [0,1,2,5]){
@@ -3570,6 +3596,14 @@ async function _enrichClassData_(base, parsed, cancelled, full){
       if(p && p.found && p.value && p.value.__arrShards){
         const rr = await _resolveArrShards_(keys[i], p.value);
         parsed[i] = rr.ok ? { found:true, value:rr.value, error:false } : { found:false, value:null, error:true };
+      }
+    }
+    if(onPartial){ try{ onPartial(parsed); }catch(e){} } // tahap 1: daftar scan sudah siap ditampilkan
+    { // rekap lama (blob/pecahan) baru diselesaikan SETELAH tahap 1
+      const rk0 = parsed[3];
+      if(rk0 && rk0.found && rk0.value && rk0.value.__rekapShards){
+        const rr0 = await _resolveRekapShards_(keys[3], rk0.value);
+        parsed[3] = rr0.ok ? { found:true, value:rr0.value, error:false } : { found:false, value:null, error:true };
       }
     }
     const scansP = parsed[2];
@@ -4937,7 +4971,7 @@ function renderUpload(){
         <p class="mk">${escapeHtml(sc.matkulNama)}</p>
         <p class="dt" style="margin:0 0 2px;" title="Tanggal perkuliahan">Kuliah: ${formatDate(sc.tanggal)}</p>
         ${sc.uploadedAt ? `<p class="dt" title="Waktu scan diupload (otomatis)">${sc.manual?'Diisi':'Diupload'}: ${formatUploadTime(sc.uploadedAt)}</p>` : `<p class="dt">&nbsp;</p>`}
-        <span class="stamp ${sc.flagSalah?'stamp-danger':(rekapNyambungKeRoster(sc)===false?'stamp-danger':(sc.direkap?'stamp-done':'stamp-pending'))}">${sc.flagSalah?'Berkas tidak sesuai':(rekapNyambungKeRoster(sc)===false?'Sudah Direkap, TIDAK SINKRON':(sc.direkap?'Sudah Direkap':'Sedang Direkap'))}</span>
+        <span class="stamp ${sc.flagSalah?'stamp-danger':(rekapNyambungKeRoster(sc)===false?'stamp-danger':(sc.direkap?'stamp-done':'stamp-pending'))}">${sc.flagSalah?'Berkas tidak sesuai':(rekapNyambungKeRoster(sc)===false?'Sudah Direkap, TIDAK SINKRON':(sc.direkap?'Sudah Direkap':(state.refreshing?'Memeriksa&hellip;':'Sedang Direkap')))}</span>
         ${sc.manual && state.role==='admin' ? `<div class="flag-note">Sesi ini diisi <strong>manual</strong> oleh admin tanpa dokumen scan (keadaan mendesak).</div>` : ''}
         ${sc.flagSalah ? `<div class="flag-note"><strong>Kenapa masih Alfa?</strong>${escapeHtml(sc.flagNote||'Berkas yang diunggah tidak sesuai dengan mata kuliah ini.')}</div>` : ''}
         ${!sc.flagSalah && rekapNyambungKeRoster(sc)===false ? `<div class="flag-note"><strong>Kenapa masih Alfa?</strong>${escapeHtml(rekapNoteTidakSinkron_(sc))}</div>` : ''}
@@ -4967,8 +5001,8 @@ function renderUpload(){
     ${sorted.length ? `<div class="scan-grid">${cards}</div>` : `
       <div class="empty-state">
         <div class="glyph">&#128247;</div>
-        <h3>${sortedAllScans.length ? 'Tidak ada scan di minggu ini' : 'Belum ada scan diunggah'}</h3>
-        <p>${sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
+        <h3>${state.refreshing ? 'Memperbarui data dari server&hellip;' : (sortedAllScans.length ? 'Tidak ada scan di minggu ini' : 'Belum ada scan diunggah')}</h3>
+        <p>${state.refreshing ? 'Tunggu sebentar &mdash; ini BUKAN berarti scan belum diunggah.' : sortedAllScans.length ? 'Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.' : 'Admin dan Ketua Kelas dapat mengunggah scan absensi lewat form di atas.'}</p>
       </div>`}
   </div>
   ${liburPanel}`;
@@ -5400,7 +5434,7 @@ function renderRekap(){
       <td>${formatDate(sc.tanggal)}</td>
       <td>${escapeHtml(sc.matkulNama)}</td>
       <td>
-        <span class="stamp ${sc.flagSalah?'stamp-danger':(rekapNyambungKeRoster(sc)===false?'stamp-danger':(sc.direkap?'stamp-done':'stamp-pending'))}">${sc.flagSalah?'Berkas tidak sesuai':(rekapNyambungKeRoster(sc)===false?'Sudah Direkap, TIDAK SINKRON':(sc.direkap?'Sudah Direkap':'Sedang Direkap'))}</span>
+        <span class="stamp ${sc.flagSalah?'stamp-danger':(rekapNyambungKeRoster(sc)===false?'stamp-danger':(sc.direkap?'stamp-done':'stamp-pending'))}">${sc.flagSalah?'Berkas tidak sesuai':(rekapNyambungKeRoster(sc)===false?'Sudah Direkap, TIDAK SINKRON':(sc.direkap?'Sudah Direkap':(state.refreshing?'Memeriksa&hellip;':'Sedang Direkap')))}</span>
         ${sc.manual && state.role==='admin' ? `<div class="flag-note">Diisi <strong>manual</strong> tanpa dokumen scan (keadaan mendesak).</div>` : ''}
         ${sc.flagSalah ? `<div class="flag-note"><strong>Kenapa masih Alfa?</strong>${escapeHtml(sc.flagNote||'Berkas yang diunggah tidak sesuai dengan mata kuliah ini.')}</div>` : ''}
         ${!sc.flagSalah && rekapNyambungKeRoster(sc)===false ? `<div class="flag-note"><strong>Kenapa masih Alfa?</strong>${escapeHtml(rekapNoteTidakSinkron_(sc))}</div>` : ''}
@@ -5420,6 +5454,7 @@ function renderRekap(){
     </div>
     ${weekNavHtml}
     ${sorted.length ? `<table><thead><tr><th>Tanggal</th><th>Mata Kuliah</th><th style="width:200px;">Status</th><th style="width:260px;">Aksi</th></tr></thead><tbody>${listRows}</tbody></table>` :
+      state.refreshing ? `<div class="empty-state"><div class="glyph">&#8635;</div><h3>Memperbarui data dari server&hellip;</h3><p>Tunggu sebentar &mdash; ini BUKAN berarti scan belum diunggah.</p></div>` :
       total ? `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Tidak ada scan di minggu ini</h3><p>Pilih minggu lain lewat dropdown di atas untuk melihat riwayat scan minggu tersebut.</p></div>` :
       `<div class="empty-state"><div class="glyph">&#128203;</div><h3>Belum ada scan</h3><p>Rekap akan muncul setelah ketua kelas mengunggah scan absensi.</p></div>`}
   </div>`;

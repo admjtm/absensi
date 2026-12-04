@@ -5304,6 +5304,12 @@ function renderStatistikUploadGroup_(g, heading){
 
 // Tabel ceklis UPLOAD saja (satu tabel, semua prodi digabung): baris = "1A - D3 Teknik Mesin",
 // kolom = minggu kuliah (minggu PKTOS tidak ikut). Mengikuti filter "Hanya yang belum lengkap".
+// Kelas yang sedang magang -> baris disembunyikan dari tabel ini (hapus dari daftar kalau sudah kembali kuliah).
+const STAT_TABEL_KECUALI_ = [
+  '3A - D3 Teknik Alat Berat',
+  '4A - D4 Teknik Manufaktur', '4B - D4 Teknik Manufaktur',
+  '4A - D4 Rekayasa Perancangan Mekanik', '4B - D4 Rekayasa Perancangan Mekanik',
+];
 function renderStatistikTabelUpload_(groups){
   const only = !!state.statistik.onlyBelum;
   const weekNums = [];
@@ -5314,6 +5320,8 @@ function renderStatistikTabelUpload_(groups){
   groups.forEach(g=>{
     if(g.error){ errs.push(`${escapeHtml(g.prodi.nama)}: ${escapeHtml(g.error)}`); return; }
     g.classes.forEach(cd=>{
+      const label = cd.kelas+' - '+g.prodi.nama;
+      if(STAT_TABEL_KECUALI_.includes(label)) return;
       let anyBelum = false;
       const cells = weekNums.map(w=>{
         const d = computeUploadDetail(cd, w);
@@ -5326,7 +5334,7 @@ function renderStatistikTabelUpload_(groups){
         return `<td class="statistik-cell"><span class="stat-chip stat-ok" title="Upload lengkap (${d.totalSesi} sesi)">&#10003;</span></td>`;
       }).join('');
       if(only && !anyBelum) return;
-      rows += `<tr><td class="statistik-kelas-cell">${escapeHtml(cd.kelas)} - ${escapeHtml(g.prodi.nama)}</td>${cells}</tr>`;
+      rows += `<tr><td class="statistik-kelas-cell">${escapeHtml(label)}</td>${cells}</tr>`;
     });
   });
   const errHtml = errs.length ? `<div class="note" style="border-left:3px solid var(--danger); background:#FDEEEC; padding:10px 14px; margin-bottom:12px;">Gagal mengambil data: ${errs.join('; ')}. Klik &ldquo;Muat Ulang&rdquo; untuk mencoba lagi.</div>` : '';

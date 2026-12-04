@@ -5199,7 +5199,10 @@ function computeUploadDetail(classData, weekNum){
 
 function statUploadKelasInfo_(cd){
   const weeks = [];
-  for(let w=1; w<=STATISTIK_TOTAL_MINGGU; w++) weeks.push({ w, d: computeUploadDetail(cd, w) });
+  for(let w=1; w<=STATISTIK_TOTAL_MINGGU; w++){
+    if(w===PKTOS_WEEK) continue; // PKTOS bukan minggu kuliah -> tidak masuk ceklis upload mahasiswa
+    weeks.push({ w, d: computeUploadDetail(cd, w) });
+  }
   const running = weeks.filter(x=>x.d.status==='ok');
   const belum = running.filter(x=>x.d.missing.length);
   return { weeks, running, belum };

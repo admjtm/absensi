@@ -437,6 +437,26 @@
   .stat-chip.stat-no{background:#FAE7E5; border-color:var(--danger); color:var(--danger);}
   .stat-chip.stat-na{background:var(--paper); border-color:var(--line-strong); color:var(--ink-soft);}
 
+  /* ---------- Statistik: sub-tab & kartu Ceklis Upload (untuk dibagikan ke mahasiswa) ---------- */
+  .stat-view-tabs{display:flex; gap:6px; flex-wrap:wrap; margin:0 0 14px;}
+  .stat-view-tab{
+    border:1.5px solid var(--line-strong); background:var(--paper); color:var(--ink-soft);
+    padding:7px 14px; border-radius:8px; font-size:12.5px; font-weight:600; cursor:pointer;
+  }
+  .stat-view-tab.active{background:var(--primary); border-color:var(--primary); color:#fff;}
+  .stat-filter{display:inline-flex; align-items:center; gap:6px; font-size:12.5px; margin-left:auto; cursor:pointer;}
+  .stat-upload-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:12px;}
+  .stat-upload-card{border:1px solid var(--line-strong); border-radius:10px; background:var(--surface); padding:12px 14px; display:flex; flex-direction:column; gap:10px;}
+  .stat-upload-card.is-ok{border-left:4px solid var(--success);}
+  .stat-upload-card.is-no{border-left:4px solid var(--danger);}
+  .stat-upload-head{display:flex; align-items:center; justify-content:space-between; gap:8px;}
+  .stat-upload-kelas{font-weight:700; font-size:15px;}
+  .stat-upload-sub{font-size:11.5px; color:var(--ink-soft);}
+  .stat-week-chips{display:flex; flex-wrap:wrap; gap:4px;}
+  .stat-miss-list{margin:0; padding:0; list-style:none; font-size:12px; display:flex; flex-direction:column; gap:4px;}
+  .stat-miss-list li{line-height:1.4;}
+  .stat-miss-list b{color:var(--danger);}
+
   /* ---------- Hari checkbox "chips" (multi-pilih) ---------- */
   .hari-group{display:flex; flex-wrap:wrap; gap:8px 8px;}
   .hari-opt{position:relative; display:inline-flex;}
@@ -2808,7 +2828,7 @@ let state = {
                     // supaya mahasiswa yang baru saja ditambah/dihapus/diedit TIDAK ditimpa balik
                     // oleh loadClass() yang masih mengambil data lama di belakang layar.
   matkulDirtyAt: 0, // sama seperti rosterDirtyAt, tapi untuk daftar mata kuliah (state.matkul).
-  statistik: { prodiKey:null, loading:false, data:null, error:null }, // cache tab Statistik --
+  statistik: { prodiKey:null, loading:false, data:null, error:null, view:'gabungan', onlyBelum:false }, // cache tab Statistik --
     // { prodiKey: prodi yg terakhir diambil datanya, loading, data: [{kelas,matkul,scans,rekap,
     // libur,semesterStart}, ...] per kelas di prodi itu, error }. Diambil ulang otomatis kalau
     // admin memuat ulang (sekarang berisi SEMUA prodi, lihat startLoadAllProdi_).
@@ -5144,6 +5164,110 @@ function computeWeekStatus(classData, weekNum){
   return { status:'ok', totalSesi, uploadLengkap: uploaded===totalSesi, rekapLengkap: direkap===totalSesi };
 }
 
+// ---- Ceklis Upload (khusus utk dibagikan ke mahasiswa sbg pengingat) ----
+// Mirip computeWeekStatus(), tapi hanya soal UPLOAD (tanpa rekap Admin) dan menyimpan DAFTAR
+// sesi yang belum ada scan-nya (nama matkul + tanggal) supaya mahasiswa tahu persis yang kurang.
+const STAT_BLN_ = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+function statTglPendek_(d){ return dayNameOfDate(d).slice(0,3)+' '+d.getDate()+' '+STAT_BLN_[d.getMonth()]; }
+
+function computeUploadDetail(classData, weekNum){
+  const { matkul, scans, libur, semesterStart } = classData;
+  if(!semesterStart || !matkul.length) return { status:'na' };
+  const monday = weekMondayOf(weekNum, semesterStart);
+  const today = todayDateCap();
+  if(monday > today) return { status:'na' };
+  const saturday = addDaysDate(monday, 5);
+  const cap = saturday < today ? saturday : today;
+  let totalSesi = 0; const missing = [];
+  matkul.forEach(mk=>{
+    const hariSet = hariArrayOfAtWeek(mk, weekNum);
+    if(!hariSet.length) return;
+    for(let d=new Date(monday); d<=cap; d=addDaysDate(d,1)){
+      const dn = dayNameOfDate(d);
+      if(!dn || !hariSet.includes(dn)) continue;
+      const tanggal = toISO(d);
+      if((libur||[]).some(l=>l.matkulId===mk.id && l.tanggal===tanggal)) continue;
+      totalSesi++;
+      if(!scans.some(s=>scanMatchesMatkul_(s, mk) && s.tanggal===tanggal)){
+        missing.push({ nama: mk.nama, label: statTglPendek_(d) });
+      }
+    }
+  });
+  if(totalSesi===0) return { status:'na' };
+  return { status:'ok', totalSesi, missing };
+}
+
+function statUploadKelasInfo_(cd){
+  const weeks = [];
+  for(let w=1; w<=STATISTIK_TOTAL_MINGGU; w++) weeks.push({ w, d: computeUploadDetail(cd, w) });
+  const running = weeks.filter(x=>x.d.status==='ok');
+  const belum = running.filter(x=>x.d.missing.length);
+  return { weeks, running, belum };
+}
+
+// Teks siap tempel ke WhatsApp / grup kelas.
+function buildUploadReminderText_(prodi, cd, info){
+  const tgl = todayDateCap().toLocaleDateString('id-ID',{day:'numeric',month:'long',year:'numeric'});
+  const L = [];
+  L.push('*Ceklis Upload Absensi - Kelas '+cd.kelas+' ('+prodi.kode+')*');
+  L.push('Per '+tgl);
+  L.push('');
+  if(!info.running.length){
+    L.push('Belum ada pertemuan yang perlu diupload.');
+    return L.join('\n');
+  }
+  info.running.forEach(({w,d})=>{
+    const nm = 'Minggu '+weekLabel(w);
+    if(!d.missing.length) L.push('\u2705 '+nm+' - lengkap');
+    else L.push('\u274C '+nm+' - belum: '+d.missing.map(m=>m.nama+' ('+m.label+')').join(', '));
+  });
+  L.push('');
+  if(info.belum.length){
+    L.push('Mohon segera upload scan absensi yang belum lengkap (tanda \u274C) ya. Terima kasih \uD83D\uDE4F');
+  } else {
+    L.push('Semua absensi sampai hari ini sudah lengkap. Terima kasih, pertahankan! \uD83D\uDC4D');
+  }
+  return L.join('\n');
+}
+
+let _statCopyTexts_ = [];
+
+function renderStatistikUploadGroup_(g, heading){
+  const only = !!state.statistik.onlyBelum;
+  const infos = g.classes.map(cd=>({ cd, info: statUploadKelasInfo_(cd) }));
+  const nBelum = infos.filter(x=>x.info.belum.length).length;
+  const shown = only ? infos.filter(x=>x.info.belum.length) : infos;
+  const summary = `<div class="stat-upload-sub" style="margin:-4px 0 10px;">${nBelum} dari ${infos.length} kelas masih ada upload yang belum lengkap.</div>`;
+  if(!shown.length){
+    return `<div style="margin-bottom:26px;">${heading}${summary}<div class="note">Semua kelas di prodi ini sudah upload lengkap. &#127881;</div></div>`;
+  }
+  const cards = shown.map(({cd,info})=>{
+    const idx = _statCopyTexts_.push(buildUploadReminderText_(g.prodi, cd, info)) - 1;
+    const ok = info.running.length>0 && !info.belum.length;
+    const cls = !info.running.length ? '' : (ok ? 'is-ok' : 'is-no');
+    const chips = info.weeks.map(({w,d})=>{
+      const lab = weekLabel(w)==='PKTOS' ? 'PKTOS' : weekLabel(w);
+      if(d.status==='na') return `<span class="stat-chip stat-na" title="Belum waktunya / tidak ada jadwal">${lab}</span>`;
+      return d.missing.length
+        ? `<span class="stat-chip stat-no" title="Minggu ${lab}: ${d.missing.length} dari ${d.totalSesi} sesi belum diupload">${lab} &#10005;</span>`
+        : `<span class="stat-chip stat-ok" title="Minggu ${lab}: lengkap">${lab} &#10003;</span>`;
+    }).join('');
+    const miss = info.belum.length ? `<ul class="stat-miss-list">${info.belum.map(({w,d})=>
+      `<li><b>Mgg ${weekLabel(w)}:</b> ${d.missing.map(m=>escapeHtml(m.nama)+' <span class="stat-upload-sub">('+m.label+')</span>').join(', ')}</li>`
+    ).join('')}</ul>` : (info.running.length ? `<div class="stat-upload-sub">Semua upload sampai hari ini sudah lengkap. &#10003;</div>` : `<div class="stat-upload-sub">Belum ada pertemuan yang perlu diupload.</div>`);
+    return `<div class="stat-upload-card ${cls}">
+      <div class="stat-upload-head">
+        <div><div class="stat-upload-kelas">${escapeHtml(cd.kelas)}</div>
+          <div class="stat-upload-sub">${info.running.length-info.belum.length} dari ${info.running.length} minggu lengkap</div></div>
+        <button type="button" class="btn btn-ghost btn-sm" data-stat-copy="${idx}">&#128203; Salin Pengingat</button>
+      </div>
+      <div class="stat-week-chips">${chips}</div>
+      ${miss}
+    </div>`;
+  }).join('');
+  return `<div style="margin-bottom:26px;">${heading}${summary}<div class="stat-upload-grid">${cards}</div></div>`;
+}
+
 function renderStatistikCell(st){
   if(st.status==='na'){
     return `<td class="statistik-cell"><span class="stat-chip stat-na" title="Belum ada sesi terjadwal / belum waktunya minggu ini">&mdash;</span></td>`;
@@ -5173,6 +5297,8 @@ function renderStatistik(){
       <button type="button" class="btn btn-ghost btn-sm" id="statistikRefreshBtn" ${state.statistik.loading?'disabled':''}>${state.statistik.loading?'Memuat&hellip;':'\u21bb Muat Ulang'}</button>
     </div>`;
 
+  _statCopyTexts_ = [];
+  const view = state.statistik.view || 'gabungan';
   const groups = state.statistik.data || [];
   if(state.statistik.loading && !groups.length){
     return `<div class="panel">${head}
@@ -5191,6 +5317,7 @@ function renderStatistik(){
     if(!g.classes.length){
       return `<div style="margin-bottom:22px;">${heading}<div class="note">Belum ada kelas di program studi ini.</div></div>`;
     }
+    if(view==='upload') return renderStatistikUploadGroup_(g, heading);
     const rows = g.classes.map(cd=>{
       let cells = '';
       for(let w=1; w<=STATISTIK_TOTAL_MINGGU; w++){
@@ -5215,13 +5342,18 @@ function renderStatistik(){
   return `
   <div class="panel">
     ${head}
+    <div class="stat-view-tabs">
+      <button type="button" class="stat-view-tab ${view==='gabungan'?'active':''}" data-stat-view="gabungan">Gabungan (Upload &amp; Rekap)</button>
+      <button type="button" class="stat-view-tab ${view==='upload'?'active':''}" data-stat-view="upload">Ceklis Upload (untuk Mahasiswa)</button>
+      ${view==='upload' ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
+    </div>
     ${loadingNote}
-    <div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
+    ${view==='upload' ? `<div class="note" style="margin-bottom:12px;">Ceklis ini <strong>khusus upload scan absensi</strong> (tanpa status rekap Admin). Klik <strong>Salin Pengingat</strong> pada tiap kelas, lalu tempel ke grup WhatsApp kelas tsb. Angka pada kotak kecil = nomor minggu.</div>` : `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
       <span><span class="stat-chip stat-ok">U&#10003; R&#10003;</span> lengkap semua</span>
       <span><span class="stat-chip stat-no">U&#10005;</span> upload belum lengkap</span>
       <span><span class="stat-chip stat-no">R&#10005;</span> rekap belum lengkap</span>
       <span><span class="stat-chip stat-na">&mdash;</span> belum waktunya / tidak ada jadwal</span>
-    </div>
+    </div>`}
     ${sections}
   </div>`;
 }
@@ -6490,6 +6622,29 @@ function attachHandlers(){
     state.statistik.data = null;
     render();
   });
+
+  document.querySelectorAll('[data-stat-view]').forEach(b=> b.addEventListener('click', ()=>{
+    state.statistik.view = b.dataset.statView; render();
+  }));
+  const statOnlyBelum = document.getElementById('statOnlyBelum');
+  if(statOnlyBelum) statOnlyBelum.addEventListener('change', ()=>{
+    state.statistik.onlyBelum = statOnlyBelum.checked; render();
+  });
+  document.querySelectorAll('[data-stat-copy]').forEach(b=> b.addEventListener('click', async ()=>{
+    const txt = _statCopyTexts_[Number(b.dataset.statCopy)] || '';
+    let ok = false;
+    try{ await navigator.clipboard.writeText(txt); ok = true; }
+    catch(e){
+      const ta = document.createElement('textarea');
+      ta.value = txt; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.appendChild(ta); ta.select();
+      try{ ok = document.execCommand('copy'); }catch(_){}
+      ta.remove();
+    }
+    const old = b.innerHTML;
+    b.innerHTML = ok ? '&#10003; Tersalin' : 'Gagal menyalin';
+    setTimeout(()=>{ b.innerHTML = old; }, 1600);
+  }));
 
   const rekapSPRefreshBtn = document.getElementById('rekapSPRefreshBtn');
   if(rekapSPRefreshBtn) rekapSPRefreshBtn.addEventListener('click', ()=>{

@@ -5302,6 +5302,43 @@ function renderStatistikUploadGroup_(g, heading){
   return `<div style="margin-bottom:26px;">${heading}${summary}<div class="stat-upload-grid">${cards}</div></div>`;
 }
 
+// Tabel ceklis UPLOAD saja (satu tabel, semua prodi digabung): baris = "1A - D3 Teknik Mesin",
+// kolom = minggu kuliah (minggu PKTOS tidak ikut). Mengikuti filter "Hanya yang belum lengkap".
+function renderStatistikTabelUpload_(groups){
+  const only = !!state.statistik.onlyBelum;
+  const weekNums = [];
+  for(let w=1; w<=STATISTIK_TOTAL_MINGGU; w++) if(w!==PKTOS_WEEK) weekNums.push(w);
+  const heads = weekNums.map(w=>`<th>Mgg ${weekLabel(w)}</th>`).join('');
+  let rows = '';
+  const errs = [];
+  groups.forEach(g=>{
+    if(g.error){ errs.push(`${escapeHtml(g.prodi.nama)}: ${escapeHtml(g.error)}`); return; }
+    g.classes.forEach(cd=>{
+      let anyBelum = false;
+      const cells = weekNums.map(w=>{
+        const d = computeUploadDetail(cd, w);
+        if(d.status==='na') return `<td class="statistik-cell"><span class="stat-chip stat-na" title="Belum waktunya / tidak ada jadwal">&mdash;</span></td>`;
+        if(d.missing.length){
+          anyBelum = true;
+          const tip = d.missing.map(m=>m.nama+' ('+m.label+')').join(', ');
+          return `<td class="statistik-cell"><span class="stat-chip stat-no" title="Belum diupload: ${escapeHtml(tip)}">&#10005;</span></td>`;
+        }
+        return `<td class="statistik-cell"><span class="stat-chip stat-ok" title="Upload lengkap (${d.totalSesi} sesi)">&#10003;</span></td>`;
+      }).join('');
+      if(only && !anyBelum) return;
+      rows += `<tr><td class="statistik-kelas-cell">${escapeHtml(cd.kelas)} - ${escapeHtml(g.prodi.nama)}</td>${cells}</tr>`;
+    });
+  });
+  const errHtml = errs.length ? `<div class="note" style="border-left:3px solid var(--danger); background:#FDEEEC; padding:10px 14px; margin-bottom:12px;">Gagal mengambil data: ${errs.join('; ')}. Klik &ldquo;Muat Ulang&rdquo; untuk mencoba lagi.</div>` : '';
+  if(!rows) return errHtml + `<div class="note">${only ? 'Semua kelas sudah upload lengkap. &#127881;' : 'Belum ada data.'}</div>`;
+  return errHtml + `<div class="excel-table-scroll">
+    <table class="statistik-table">
+      <thead><tr><th>Kelas</th>${heads}</tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
 function renderStatistikCell(st){
   if(st.status==='na'){
     return `<td class="statistik-cell"><span class="stat-chip stat-na" title="Belum ada sesi terjadwal / belum waktunya minggu ini">&mdash;</span></td>`;
@@ -5343,7 +5380,7 @@ function renderStatistik(){
 
   const weekHeaders = Array.from({length:STATISTIK_TOTAL_MINGGU}, (_,i)=>`<th>${weekLabel(i+1)==='PKTOS'?'PKTOS':'Mgg '+weekLabel(i+1)}</th>`).join('');
 
-  const sections = groups.map(g=>{
+  const sections = view==='tabel' ? renderStatistikTabelUpload_(groups) : groups.map(g=>{
     const heading = prodiGroupHeadingHtml_(g.prodi, g.prodi.kelas.length);
     if(g.error){
       return `<div style="margin-bottom:22px;">${heading}<div class="note" style="border-left:3px solid var(--danger); background:#FDEEEC; padding:10px 14px;">Gagal mengambil data prodi ini: ${escapeHtml(g.error)}. Klik &ldquo;Muat Ulang&rdquo; untuk mencoba lagi.</div></div>`;
@@ -5379,10 +5416,15 @@ function renderStatistik(){
     <div class="stat-view-tabs">
       <button type="button" class="stat-view-tab ${view==='gabungan'?'active':''}" data-stat-view="gabungan">Gabungan (Upload &amp; Rekap)</button>
       <button type="button" class="stat-view-tab ${view==='upload'?'active':''}" data-stat-view="upload">Ceklis Upload (untuk Mahasiswa)</button>
-      ${view==='upload' ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
+      <button type="button" class="stat-view-tab ${view==='tabel'?'active':''}" data-stat-view="tabel">Tabel Ceklis Upload (Semua Prodi)</button>
+      ${(view==='upload' || view==='tabel') ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
     </div>
     ${loadingNote}
-    ${view==='upload' ? `<div class="note" style="margin-bottom:12px;">Ceklis ini <strong>khusus upload scan absensi</strong> (tanpa status rekap Admin). Klik <strong>Salin Pengingat</strong> pada tiap kelas, lalu tempel ke grup WhatsApp kelas tsb. Angka pada kotak kecil = nomor minggu.
+    ${view==='tabel' ? `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
+      <span><span class="stat-chip stat-ok">&#10003;</span> upload lengkap</span>
+      <span><span class="stat-chip stat-no">&#10005;</span> upload belum lengkap (arahkan kursor untuk lihat sesi yang kurang)</span>
+      <span><span class="stat-chip stat-na">&mdash;</span> belum waktunya / tidak ada jadwal</span>
+    </div>` : view==='upload' ? `<div class="note" style="margin-bottom:12px;">Ceklis ini <strong>khusus upload scan absensi</strong> (tanpa status rekap Admin). Klik <strong>Salin Pengingat</strong> pada tiap kelas, lalu tempel ke grup WhatsApp kelas tsb. Angka pada kotak kecil = nomor minggu.
       <div style="margin-top:8px;"><button type="button" class="btn btn-primary btn-sm" data-stat-copy="${ceklisOnlyCopyIdx_(groups)}">&#128203; Salin Ceklis Semua Kelas (ringkas, untuk grup gabungan)</button></div></div>` : `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
       <span><span class="stat-chip stat-ok">U&#10003; R&#10003;</span> lengkap semua</span>
       <span><span class="stat-chip stat-no">U&#10005;</span> upload belum lengkap</span>

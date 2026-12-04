@@ -5235,12 +5235,43 @@ function buildUploadReminderText_(prodi, cd, info){
 
 let _statCopyTexts_ = [];
 
+// Versi RINGKAS (ceklis saja, tanpa rincian matkul/tanggal) -- untuk 1 pesan di grup gabungan
+// semua kelas. Menghormati filter "Hanya yang belum lengkap".
+function buildCeklisOnlyText_(groups){
+  const tgl = todayDateCap().toLocaleDateString('id-ID',{day:'numeric',month:'long',year:'numeric'});
+  const L = ['*Ceklis Upload Absensi*','Per '+tgl,''];
+  groups.forEach(g=>{
+    if(g.error || !g.classes.length) return;
+    const rows = [];
+    g.classes.forEach(cd=>{
+      const info = statUploadKelasInfo_(cd);
+      if(state.statistik.onlyBelum && !info.belum.length) return;
+      if(!info.running.length){ rows.push(cd.kelas+': belum ada pertemuan'); return; }
+      const ok = info.running.filter(x=>!x.d.missing.length).map(x=>weekLabel(x.w));
+      const no = info.belum.map(x=>weekLabel(x.w));
+      let t = cd.kelas+':';
+      if(ok.length) t += ' \u2705 '+ok.join(',');
+      if(no.length) t += '  \u274C '+no.join(',');
+      rows.push(t);
+    });
+    if(!rows.length) return;
+    L.push('*'+g.prodi.kode+' - '+g.prodi.nama+'*');
+    rows.forEach(r=>L.push(r));
+    L.push('');
+  });
+  L.push('\u2705 = upload lengkap, \u274C = belum lengkap (angka = nomor minggu).');
+  L.push('Yang bertanda \u274C mohon segera upload scan absensinya ya. Terima kasih \uD83D\uDE4F');
+  return L.join('\n');
+}
+function ceklisOnlyCopyIdx_(groups){ return _statCopyTexts_.push(buildCeklisOnlyText_(groups)) - 1; }
+
 function renderStatistikUploadGroup_(g, heading){
   const only = !!state.statistik.onlyBelum;
   const infos = g.classes.map(cd=>({ cd, info: statUploadKelasInfo_(cd) }));
   const nBelum = infos.filter(x=>x.info.belum.length).length;
   const shown = only ? infos.filter(x=>x.info.belum.length) : infos;
-  const summary = `<div class="stat-upload-sub" style="margin:-4px 0 10px;">${nBelum} dari ${infos.length} kelas masih ada upload yang belum lengkap.</div>`;
+  const prodiIdx = ceklisOnlyCopyIdx_([g]);
+  const summary = `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:-4px 0 10px;"><span class="stat-upload-sub">${nBelum} dari ${infos.length} kelas masih ada upload yang belum lengkap.</span><button type="button" class="btn btn-ghost btn-sm" data-stat-copy="${prodiIdx}">&#128203; Salin Ceklis Prodi (ringkas)</button></div>`;
   if(!shown.length){
     return `<div style="margin-bottom:26px;">${heading}${summary}<div class="note">Semua kelas di prodi ini sudah upload lengkap. &#127881;</div></div>`;
   }
@@ -5351,7 +5382,8 @@ function renderStatistik(){
       ${view==='upload' ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
     </div>
     ${loadingNote}
-    ${view==='upload' ? `<div class="note" style="margin-bottom:12px;">Ceklis ini <strong>khusus upload scan absensi</strong> (tanpa status rekap Admin). Klik <strong>Salin Pengingat</strong> pada tiap kelas, lalu tempel ke grup WhatsApp kelas tsb. Angka pada kotak kecil = nomor minggu.</div>` : `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
+    ${view==='upload' ? `<div class="note" style="margin-bottom:12px;">Ceklis ini <strong>khusus upload scan absensi</strong> (tanpa status rekap Admin). Klik <strong>Salin Pengingat</strong> pada tiap kelas, lalu tempel ke grup WhatsApp kelas tsb. Angka pada kotak kecil = nomor minggu.
+      <div style="margin-top:8px;"><button type="button" class="btn btn-primary btn-sm" data-stat-copy="${ceklisOnlyCopyIdx_(groups)}">&#128203; Salin Ceklis Semua Kelas (ringkas, untuk grup gabungan)</button></div></div>` : `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
       <span><span class="stat-chip stat-ok">U&#10003; R&#10003;</span> lengkap semua</span>
       <span><span class="stat-chip stat-no">U&#10005;</span> upload belum lengkap</span>
       <span><span class="stat-chip stat-no">R&#10005;</span> rekap belum lengkap</span>

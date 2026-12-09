@@ -4041,52 +4041,26 @@ function _sleep_(ms){ return new Promise(res=> setTimeout(res, ms)); }
 // alert gagal yang sebenarnya cuma disebabkan oleh jeda/race sesaat antar-perangkat, bukan
 // kerusakan data sungguhan.
 const _SAVE_RETRY_DELAYS_ = [500, 1000, 2000, 3000]; // jeda (ms) sebelum tiap percobaan ulang
-// ===== PENGAMAN "DATA KELAS LAIN" (perbaikan bug scan 1A Manufaktur muncul di 3C Alat Berat) =====
-// Key penyimpanan berbentuk '<jenis>:<prodi>:<kelas>' (mis. 'scans:d3tab:3C'). Dulu, setelah
-// simpan selesai (butuh beberapa detik, kadang menit), kode menempelkan hasilnya ke layar &
-// cache kelas YANG SEDANG DIBUKA saat itu -- bukan kelas pemilik key. Dan kalau pembacaan server
-// gagal, isi layar (yang bisa milik kelas lain) dipakai sebagai "data terbaru" lalu DITULIS ke key
-// ini. Sekarang: kelas pemilik key dibaca dari key itu sendiri; layar/cache hanya disentuh kalau
-// kelas yang dibuka masih sama; dan kalau baca server gagal, simpan DIBATALKAN lalu dicoba ulang.
-function _keyBaseOf_(key){
-  const i = String(key||'').indexOf(':');
-  let b = i>=0 ? String(key).slice(i+1) : '';
-  const t = b.indexOf('~'); if(t>=0) b = b.slice(0,t);
-  return b;
-}
-function _afterSaveApply_(key, stateField, finalVal){
-  const kb = _keyBaseOf_(key);
-  if(kb && kb === keyBase()){
-    state[stateField] = finalVal;
-    saveCachedClass(kb);
-    render();
-  } else if(kb && _classMem_[kb]){
-    _classMem_[kb][stateField] = finalVal; // kelas sudah ditinggalkan: perbarui snapshot-nya saja
-  }
-}
 async function safeSaveArray(key, stateField, applyFn){
   return _queuedSave(key, async ()=>{
     let lastError = 'Gagal menyimpan setelah beberapa kali percobaan.';
-    const keyBaseStr_ = _keyBaseOf_(key);
     for(let attempt=0; attempt<=_SAVE_RETRY_DELAYS_.length; attempt++){
       if(attempt>0) await _sleep_(_SAVE_RETRY_DELAYS_[attempt-1]);
       let latest;
       try{
         const r = await safeGetRaw(key);
-        if(r.error){ lastError = 'Gagal membaca data terbaru dari server (server sibuk/lambat) -- otomatis dicoba ulang.'; continue; }
-        if(r.found && Array.isArray(r.value)) latest = r.value;
-        else latest = (keyBaseStr_ === keyBase()) ? (state[stateField] || []) : ((_classMem_[keyBaseStr_] && _classMem_[keyBaseStr_][stateField]) || []);
-      }catch(e){ lastError = 'Gagal membaca data terbaru: ' + (e && e.message || e); continue; }
+        latest = (r.found && Array.isArray(r.value)) ? r.value : (state[stateField] || []);
+      }catch(e){ latest = state[stateField] || []; }
       const result = applyFn(latest);
-      let finalArr = result || latest;
-      // Scan yang ditandai milik kelas lain (field base) tidak boleh ikut tersimpan di key ini.
-      if(key.indexOf('scans:')===0 && Array.isArray(finalArr)) finalArr = finalArr.filter(s=> !s || !s.base || s.base===keyBaseStr_);
+      const finalArr = result || latest;
       const saveResult = await safeSet(key, finalArr);
       if(!saveResult.ok){ lastError = saveResult.error; continue; } // server menolak -> coba lagi dari data terbaru
       try{
         const cek = await safeGetRaw(key);
         if(cek.found && Array.isArray(cek.value) && _jsonEqual_(cek.value, finalArr)){
-          _afterSaveApply_(key, stateField, finalArr);
+          state[stateField] = finalArr;
+          saveCachedClass(keyBase());
+          render();
           return { ok:true };
         }
         lastError = 'Data di server belum cocok setelah disimpan (kemungkinan tertimpa proses lain di saat bersamaan) -- otomatis dicoba ulang.';
@@ -4106,11 +4080,8 @@ async function safeSaveObject(key, stateField, applyFn){
       let latest;
       try{
         const r = await safeGetRaw(key);
-        if(r.error){ lastError = 'Gagal membaca data terbaru dari server (server sibuk/lambat) -- otomatis dicoba ulang.'; continue; }
-        const kbo_ = _keyBaseOf_(key);
-        if(r.found && r.value && typeof r.value==='object') latest = r.value;
-        else latest = (kbo_ === keyBase()) ? (state[stateField] || {}) : ((_classMem_[kbo_] && _classMem_[kbo_][stateField]) || {});
-      }catch(e){ lastError = 'Gagal membaca data terbaru: ' + (e && e.message || e); continue; }
+        latest = (r.found && r.value && typeof r.value==='object') ? r.value : (state[stateField] || {});
+      }catch(e){ latest = state[stateField] || {}; }
       const result = applyFn(latest);
       const finalObj = result || latest;
       const saveResult = await safeSet(key, finalObj);
@@ -4118,7 +4089,9 @@ async function safeSaveObject(key, stateField, applyFn){
       try{
         const cek = await safeGetRaw(key);
         if(cek.found && cek.value && typeof cek.value==='object' && _jsonEqual_(cek.value, finalObj)){
-          _afterSaveApply_(key, stateField, finalObj);
+          state[stateField] = finalObj;
+          saveCachedClass(keyBase());
+          render();
           return { ok:true };
         }
         lastError = 'Data di server belum cocok setelah disimpan (kemungkinan tertimpa proses lain di saat bersamaan) -- otomatis dicoba ulang.';
@@ -4151,7 +4124,7 @@ function studentIdFromNim_(nim){
 // Hanya aktif untuk role Admin. Mengecek berkala (polling) ke Apps Script apakah ada
 // baris baru masuk di sheet "Log Scan Absensi" sejak terakhir kali dicek -- lintas
 // semua prodi/kelas, supaya Admin tetap dapat notifikasi walau sedang membuka kelas lain.
-const ADMIN_NOTIF_POLL_MS = 30000; // cek setiap 30 detik (dulu 5 detik -- membebani Apps Script; upload di perangkat sendiri tetap muncul seketika)
+const ADMIN_NOTIF_POLL_MS = 5000; // cek setiap 5 detik
 const ADMIN_NOTIF_HISTORY_HOURS = 24*7; // riwayat notifikasi upload disimpan/ditampilkan sampai 7 hari
 const NOTIF_LAST_READ_KEY = 'absensiJtm_notifLastReadAt'; // localStorage: kapan Admin (di PERANGKAT ini) terakhir buka lonceng
 let adminNotifTimer = null;
@@ -5230,6 +5203,44 @@ async function batchGetClassDataLite_(base){
     return await batchGetClassData_(base);
   } finally { _statRelease_(); }
 }
+// ===== PEMERIKSAAN DATA TERTUKAR (semua kelas) =====
+// Mencari scan yang TIDAK cocok dengan daftar mata kuliah kelasnya (id maupun nama), lalu
+// menebak scan itu milik kelas mana (kelas lain yang punya mata kuliah dengan nama sama).
+function statistikCekTertukar_(groups){
+  const norm = x=> String(x||'').trim().toLowerCase();
+  const all = [];
+  groups.forEach(g=>{ if(g.error) return; (g.classes||[]).forEach(cd=> all.push({ g, cd, names:new Set((cd.matkul||[]).map(m=> norm(m.nama))), ids:new Set((cd.matkul||[]).map(m=> m.id)) })); });
+  const rows = []; let diperiksa = 0;
+  all.forEach(me=>{
+    const scans = (me.cd.scans||[]).filter(Boolean);
+    if(!scans.length || !(me.cd.matkul||[]).length) return;
+    diperiksa++;
+    const bad = scans.filter(sc=> !(me.ids.has(sc.matkulId) || me.names.has(norm(sc.matkulNama))));
+    if(!bad.length) return;
+    const tally = {};
+    bad.forEach(sc=>{
+      const hit = all.filter(o=> o!==me && o.names.has(norm(sc.matkulNama)));
+      hit.slice(0,3).forEach(o=>{ const k = o.g.prodi.kode+' '+o.cd.kelas; tally[k] = (tally[k]||0)+1; });
+    });
+    const top = Object.keys(tally).sort((a,b)=> tally[b]-tally[a]).slice(0,3);
+    rows.push({ prodi: me.g.prodi.nama, kode: me.g.prodi.kode, kelas: me.cd.kelas, total: scans.length, bad: bad.length,
+      asal: top.length ? top.join(' / ') : 'tidak dikenali', contoh: bad[0].matkulNama || '-' });
+  });
+  rows.sort((a,b)=> (b.bad/b.total)-(a.bad/a.total));
+  return { rows, diperiksa };
+}
+function renderStatistikCekTertukar_(groups){
+  if(state.statistik.loading || groups.length < PRODI.length) return '';
+  const { rows, diperiksa } = statistikCekTertukar_(groups);
+  if(!rows.length) return `<div class="note" style="margin-bottom:12px; border-left:3px solid #2f8f5b;">&#10003; <strong>Pemeriksaan data tertukar:</strong> dari ${diperiksa} kelas yang punya scan, tidak ditemukan scan yang tidak cocok dengan mata kuliah kelasnya.</div>`;
+  return `<div class="note" style="margin-bottom:12px; border-left:3px solid var(--danger); background:#FDEEEC; padding:12px 14px;">
+    <strong>&#9888; Pemeriksaan data tertukar:</strong> ${rows.length} dari ${diperiksa} kelas punya scan yang tidak cocok dengan mata kuliah kelasnya.
+    <div style="overflow-x:auto; margin-top:8px;"><table style="font-size:12.5px;"><thead><tr><th>Kelas</th><th>Scan tidak cocok</th><th>Kemungkinan milik</th><th>Contoh</th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td>${escapeHtml(r.kode)} ${escapeHtml(r.kelas)}</td><td>${r.bad} dari ${r.total}${r.bad===r.total?' (semua)':''}</td><td>${escapeHtml(r.asal)}</td><td>${escapeHtml(r.contoh)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div style="font-size:12px; margin-top:6px;">Catatan: scan juga dihitung tidak cocok kalau mata kuliahnya pernah dihapus/diganti nama di kelas itu, jadi angka kecil (1&ndash;2 scan) belum tentu tertukar.</div>
+  </div>`;
+}
 async function loadStatistikData(prodiKey){
   const prodi = PRODI.find(p=>p.key===prodiKey);
   if(!prodi) return [];
@@ -5553,6 +5564,7 @@ function renderStatistik(){
       ${(view==='tabel') ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
     </div>
     ${loadingNote}
+    ${renderStatistikCekTertukar_(groups)}
     ${view==='tabel' ? `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">
       <span><span class="stat-chip stat-ok">&#10003;</span> upload lengkap</span>
       <span><span class="stat-chip stat-no">&#10005;</span> upload belum lengkap (arahkan kursor untuk lihat sesi yang kurang)</span>
@@ -5808,6 +5820,7 @@ function renderRekap(){
       <select id="scanListWeekSelect" style="flex:1 1 220px; min-width:180px;">${scanListWeekOptions}</select>
       <button class="btn btn-ghost btn-sm" id="scanListWeekNext" title="Minggu berikutnya">Minggu berikutnya &rarr;</button>
       ${scanListWeek!==curWeekForList ? `<button class="btn btn-ghost btn-sm" id="scanListWeekToday">Minggu berjalan</button>` : ''}
+      ${(state.role==='admin' && sorted.length && !state.scansLoadError && !state.loading) ? `<button class="btn btn-danger-ghost btn-sm" style="margin-left:auto;" data-del-week-scans="${sorted.map(s=>s.id).join(',')}" data-del-week-label="${weekName(scanListWeek)}" title="Hapus semua scan + rekapnya pada minggu yang sedang ditampilkan">&#128465; Hapus semua dokumen minggu ini (${sorted.length})</button>` : ''}
     </div>`;
   }
 
@@ -7103,8 +7116,6 @@ function attachHandlers(){
     const file = fd.get('file');
     if(!matkulId || !tanggal || !file || !file.size){ alert('Lengkapi semua isian.'); return; }
     if(isHariMinggu_(tanggal)){ alert(PESAN_TANGGAL_MINGGU); return; } // lapis 3: jaga-jaga kalau lapis 1-2 terlewati
-    const base0 = keyBase(); // KELAS TEMPAT FORM INI DIKIRIM -- jangan baca ulang setelah await (pengguna bisa pindah kelas)
-    const logProdiNama0 = currentProdi() ? currentProdi().nama : state.prodi, logKelas0 = state.kelas;
     const mk = state.matkul.find(m=>m.id===matkulId);
     // CEK DUPLIKAT: matkul + tanggal yang sama yang sudah punya scan dokumen -> tolak dengan peringatan.
     // (Sesi manual tanpa dokumen tidak dihitung, supaya scan dokumen tetap bisa diupload belakangan.)
@@ -7125,23 +7136,23 @@ function attachHandlers(){
       // Info notifikasi dikirim BERSAMAAN dengan foto dalam 1 request (lihat komentar di
       // uploadImageToDrive) supaya pencatatan notifikasi tidak pernah lolos gagal sendirian.
       const logInfo = {
-        prodi: logProdiNama0,
-        kelas: logKelas0,
+        prodi: currentProdi() ? currentProdi().nama : state.prodi,
+        kelas: state.kelas,
         tanggalKuliah: tanggal,
         matkul: mk ? mk.nama : '(tidak diketahui)',
       };
       const driveUrl = await uploadImageToDrive(compressed, 'scan-' + tanggal + '-' + uid() + '.jpg', logInfo);
       if(salahLama){
-        applyScanReplacement_(salahLama, driveUrl, logInfo, base0);
+        applyScanReplacement_(salahLama, driveUrl, logInfo);
         return;
       }
-      const newScan = { id:uid(), base:base0, matkulId, matkulNama: mk?mk.nama:'(tidak diketahui)', tanggal, dataUrl:driveUrl, uploadedAt:new Date().toISOString(), direkap:false, flagSalah:false, flagNote:'' };
-      if(keyBase() === base0) state.scans.push(newScan); // hanya tampilkan di layar kalau kelasnya masih yang sama
+      const newScan = { id:uid(), matkulId, matkulNama: mk?mk.nama:'(tidak diketahui)', tanggal, dataUrl:driveUrl, uploadedAt:new Date().toISOString(), direkap:false, flagSalah:false, flagNote:'' };
+      state.scans.push(newScan);
       // Tampilkan notifikasi (toast + titik merah lonceng) SEKARANG JUGA, tidak menunggu
       // siklus polling 5 detik -- lihat notifyLocalUploadSuccess().
       notifyLocalUploadSuccess({ ...logInfo, timestamp: new Date().toISOString() });
-      if(keyBase() === base0) render();
-      safeSaveArray('scans:'+base0, 'scans', latest=>{
+      render();
+      safeSaveArray('scans:'+keyBase(), 'scans', latest=>{
         if(!latest.some(s=>s.id===newScan.id)) latest.push(newScan);
         return latest;
       });
@@ -7163,6 +7174,25 @@ function attachHandlers(){
     if(!matkulId || !tanggal){ alert('Pilih mata kuliah dan tanggal dulu.'); return; }
     openOrCreateManualSession(matkulId, tanggal);
   });
+  // Hapus SEMUA scan (beserta rekapnya) pada minggu yang sedang ditampilkan -- khusus Admin.
+  // Kelas diambil SAAT tombol diklik (bukan saat penyimpanan selesai) supaya tidak salah kelas.
+  document.querySelectorAll('[data-del-week-scans]').forEach(b=> b.addEventListener('click', ()=>{
+    if(state.role!=='admin') return;
+    const base = keyBase();
+    if(state.loading || state.scansLoadError || state.loadedBase !== base){ alert('Data kelas ini belum selesai dimuat. Tunggu sebentar lalu coba lagi.'); return; }
+    const idSet = new Set((b.dataset.delWeekScans||'').split(',').filter(Boolean));
+    const ids = state.scans.filter(s=> idSet.has(s.id)).map(s=> s.id);
+    if(!ids.length) return;
+    const label = b.dataset.delWeekLabel || 'minggu ini';
+    if(!confirm('HAPUS ' + ids.length + ' scan beserta rekapnya pada ' + label + ' untuk kelas ' + state.kelas + ' (' + currentProdi().nama + ')?\n\nTindakan ini tidak bisa dibatalkan.')) return;
+    if(!confirm('Yakin? Semua scan & rekap ' + label + ' kelas ' + state.kelas + ' ' + currentProdi().kode + ' akan dihapus permanen.')) return;
+    const del = new Set(ids);
+    state.scans = state.scans.filter(s=> !del.has(s.id));
+    ids.forEach(id=> { delete state.rekap[id]; });
+    render();
+    safeSaveArray('scans:'+base, 'scans', latest=> latest.filter(s=> !del.has(s.id)));
+    safeSaveObject('rekap:'+base, 'rekap', latest=>{ ids.forEach(id=>{ delete latest[id]; }); return latest; });
+  }));
   document.querySelectorAll('[data-del-scan]').forEach(b=> b.addEventListener('click', ()=>{
     if(state.role!=='admin') return; // hanya Admin yang boleh menghapus scan
     if(!confirm('Hapus scan ini beserta rekapnya?')) return;
@@ -7213,19 +7243,17 @@ function attachHandlers(){
       if(!file) return;
       if(!confirm('Berkas lama untuk "' + sc.matkulNama + '" tanggal ' + formatDate(sc.tanggal) + ' akan DITIMPA dengan berkas baru ini. Lanjutkan?')) return;
       const oldText = b.textContent;
-      const baseR0 = keyBase();
-      const logInfoR0 = {
-        prodi: currentProdi() ? currentProdi().nama : state.prodi,
-        kelas: state.kelas,
-        tanggalKuliah: sc.tanggal,
-        matkul: sc.matkulNama,
-      };
       b.disabled = true; b.textContent = 'Mengunggah...';
       try{
         const compressed = await compressImage(file);
-        const logInfo = logInfoR0;
+        const logInfo = {
+          prodi: currentProdi() ? currentProdi().nama : state.prodi,
+          kelas: state.kelas,
+          tanggalKuliah: sc.tanggal,
+          matkul: sc.matkulNama,
+        };
         const driveUrl = await uploadImageToDrive(compressed, 'scan-' + sc.tanggal + '-' + uid() + '.jpg', logInfo);
-        applyScanReplacement_(sc, driveUrl, logInfo, baseR0);
+        applyScanReplacement_(sc, driveUrl, logInfo);
       }catch(err){
         alert('Gagal mengunggah gambar. Coba lagi.');
         b.disabled = false; b.textContent = oldText;
@@ -8226,23 +8254,21 @@ function formatUploadTime(iso){
 // Menimpa berkas scan yang SUDAH ditandai "tidak sesuai" dengan berkas baru (id scan, matkul,
 // dan tanggal tetap sama). Tanda salah dihapus, dan rekap lama dikosongkan karena rekap itu
 // dibuat dari berkas yang salah -- Admin perlu mengisi rekap ulang dari berkas yang benar.
-function applyScanReplacement_(sc, driveUrl, logInfo, baseArg){
+function applyScanReplacement_(sc, driveUrl, logInfo){
   const id = sc.id;
-  const base1 = baseArg || keyBase(); // kelas pemilik scan ini (dikunci saat upload dimulai)
-  const sameClass = (keyBase() === base1);
   const uploadedAt = new Date().toISOString();
   sc.dataUrl = driveUrl; sc.uploadedAt = uploadedAt;
   sc.flagSalah = false; sc.flagNote = ''; sc.direkap = false;
-  if(sameClass) delete state.rekap[id];
+  delete state.rekap[id];
   notifyLocalUploadSuccess({ ...logInfo, timestamp: uploadedAt });
-  if(sameClass) render();
-  safeSaveArray('scans:'+base1, 'scans', latest=>{
+  render();
+  safeSaveArray('scans:'+keyBase(), 'scans', latest=>{
     const idx = latest.findIndex(s=>s.id===id);
     if(idx>=0) latest[idx] = {...latest[idx], dataUrl:driveUrl, uploadedAt, flagSalah:false, flagNote:'', direkap:false};
     else latest.push({...sc});
     return latest;
   });
-  safeSaveObject('rekap:'+base1, 'rekap', latest=>{ delete latest[id]; return latest; });
+  safeSaveObject('rekap:'+keyBase(), 'rekap', latest=>{ delete latest[id]; return latest; });
 }
 function compressImage(file){
   return new Promise((resolve, reject)=>{

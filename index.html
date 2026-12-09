@@ -5420,7 +5420,7 @@ function renderStatistik(){
     </div>`;
 
   _statCopyTexts_ = [];
-  const view = state.statistik.view || 'gabungan';
+  const view = (state.statistik.view==='upload' ? 'gabungan' : state.statistik.view) || 'gabungan'; // menu 'Ceklis Upload (untuk Mahasiswa)' sudah dihapus
   const groups = state.statistik.data || [];
   if(state.statistik.loading && !groups.length){
     return `<div class="panel">${head}
@@ -5466,9 +5466,8 @@ function renderStatistik(){
     ${head}
     <div class="stat-view-tabs">
       <button type="button" class="stat-view-tab ${view==='gabungan'?'active':''}" data-stat-view="gabungan">Gabungan (Upload &amp; Rekap)</button>
-      <button type="button" class="stat-view-tab ${view==='upload'?'active':''}" data-stat-view="upload">Ceklis Upload (untuk Mahasiswa)</button>
       <button type="button" class="stat-view-tab ${view==='tabel'?'active':''}" data-stat-view="tabel">Tabel Ceklis Upload (Semua Prodi)</button>
-      ${(view==='upload' || view==='tabel') ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
+      ${(view==='tabel') ? `<label class="stat-filter"><input type="checkbox" id="statOnlyBelum" ${state.statistik.onlyBelum?'checked':''}> Hanya yang belum lengkap</label>` : ''}
     </div>
     ${loadingNote}
     ${view==='tabel' ? `<div class="note" style="margin-bottom:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center;">

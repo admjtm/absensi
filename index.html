@@ -4907,7 +4907,7 @@ function renderUpload(){
       <ul style="margin:4px 0 0; padding-left:18px; list-style:none; ${missing.length>8?'max-height:260px; overflow-y:auto;':''}">
         ${missing.map(m=>`<li style="margin-bottom:4px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           ${state.role==='admin' ? `<input type="checkbox" class="missing-check" data-matkul-id="${m.matkulId}" data-matkul-nama="${escapeHtml(m.matkulNama)}" data-tanggal="${m.tanggal}">` : ''}
-          <span>${escapeHtml(m.matkulNama)} &mdash; ${formatDate(m.tanggal)}</span>
+          <span>${escapeHtml(m.matkulNama)} &mdash; ${formatDateWeek_(m.tanggal)}</span>
           <button type="button" class="btn btn-ghost btn-sm" data-quick-libur="${m.matkulId}" data-quick-libur-tanggal="${m.tanggal}">Tandai dosen tidak masuk</button>
           ${state.role==='admin' ? `<button type="button" class="btn btn-primary btn-sm" data-manual-rekap="${m.matkulId}" data-manual-rekap-tanggal="${m.tanggal}">&#9997; Isi Manual (Tanpa Dokumen)</button>` : ''}
         </li>`).join('')}
@@ -4925,7 +4925,7 @@ function renderUpload(){
       <strong>&#9888; ${flaggedScans.length} sesi berkasnya tidak sesuai</strong> -- masih dihitung <strong>Alpa (A)</strong> sampai berkas yang benar diunggah. Klik "Upload ulang" untuk menimpa berkas yang salah:
       <ul style="margin:8px 0 0; padding-left:18px; list-style:none; ${flaggedScans.length>8?'max-height:260px; overflow-y:auto;':''}">
         ${flaggedScans.map(sc=>`<li style="margin-bottom:4px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <span>${escapeHtml(sc.matkulNama)} &mdash; ${formatDate(sc.tanggal)}</span>
+          <span>${escapeHtml(sc.matkulNama)} &mdash; ${formatDateWeek_(sc.tanggal)}</span>
           <button type="button" class="btn btn-accent btn-sm" data-reupload-scan="${sc.id}" title="Upload berkas yang benar dan timpa berkas yang salah">&#8593; Upload ulang</button>
         </li>`).join('')}
       </ul>
@@ -5059,7 +5059,7 @@ function renderUpload(){
       ${sc.manual ? `<div class="scan-thumb" style="display:flex; align-items:center; justify-content:center; text-align:center; background:var(--paper); color:var(--ink-soft); font-size:11px; padding:8px;">${state.role==='admin' ? '&#9997;<br>Diisi manual<br>(tanpa dokumen)' : 'Tidak ada<br>dokumen'}</div>` : `<img class="scan-thumb" src="${driveThumb_(sc.dataUrl, 400)}" data-full="${sc.dataUrl}" loading="lazy" decoding="async" onerror="if(!this.dataset.f){this.dataset.f=1;this.src=this.dataset.full;}" data-view-image="${sc.id}" alt="Scan absensi ${escapeHtml(sc.matkulNama)}">`}
       <div class="scan-meta">
         <p class="mk">${escapeHtml(sc.matkulNama)}</p>
-        <p class="dt" style="margin:0 0 2px;" title="Tanggal perkuliahan">Kuliah: ${formatDate(sc.tanggal)}</p>
+        <p class="dt" style="margin:0 0 2px;" title="Tanggal perkuliahan">Kuliah: ${formatDateWeek_(sc.tanggal)}</p>
         ${sc.uploadedAt ? `<p class="dt" title="Waktu scan diupload (otomatis)">${sc.manual?'Diisi':'Diupload'}: ${formatUploadTime(sc.uploadedAt)}</p>` : `<p class="dt">&nbsp;</p>`}
         <span class="stamp ${sc.flagSalah?'stamp-danger':(rekapNyambungKeRoster(sc)===false?'stamp-danger':(sc.direkap?'stamp-done':'stamp-pending'))}">${sc.flagSalah?'Berkas tidak sesuai':(rekapNyambungKeRoster(sc)===false?'Sudah Direkap, TIDAK SINKRON':(sc.direkap?'Sudah Direkap':(state.refreshing?'Memeriksa&hellip;':'Sedang Direkap')))}</span>
         ${sc.manual && state.role==='admin' ? `<div class="flag-note">Sesi ini diisi <strong>manual</strong> oleh admin tanpa dokumen scan (keadaan mendesak).</div>` : ''}
@@ -8142,6 +8142,16 @@ function pasangCekHariMinggu_(form){
   cek();
 }
 
+// Tanggal + narasi minggu ke berapa (mengikuti tanggal mulai semester kelas yang sedang dibuka
+// dan penomoran PKTOS), mis. "02 Des 2026 (Minggu 14)".
+function formatDateWeek_(d){
+  const base = formatDate(d);
+  try{
+    const w = weekIndexForDate(d, state.semesterStart || DEFAULT_SEMESTER_START);
+    if(w && w<=TOTAL_WEEKS) return base+' ('+(w===PKTOS_WEEK?'Minggu PKTOS':weekName(w))+')';
+  }catch(e){}
+  return base;
+}
 function formatDate(d){
   const dt = new Date(d+'T00:00:00');
   return dt.toLocaleDateString('id-ID', {day:'2-digit', month:'short', year:'numeric'});

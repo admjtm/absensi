@@ -4266,7 +4266,37 @@ function notifyLocalUploadSuccess(row){
 }
 
 /* ---------------- Render ---------------- */
+// ===== INGAT HALAMAN SAAT REFRESH =====
+// Posisi terakhir (peran, prodi, kelas, menu, sub-menu Statistik) disimpan di sessionStorage
+// supaya kalau halaman di-refresh tetap kembali ke halaman yang sedang dibuka -- bukan selalu
+// ke Ketua Kelas > Upload Absensi. Tab baru / browser ditutup = mulai dari awal lagi.
+const NAV_KEY_ = 'absensi_nav_v1';
+function saveNav_(){
+  try{
+    sessionStorage.setItem(NAV_KEY_, JSON.stringify({
+      role: state.role, prodi: state.prodi, kelas: state.kelas, tab: state.tab,
+      statView: (state.statistik && state.statistik.view) || null
+    }));
+  }catch(e){}
+}
+function restoreNav_(){
+  try{
+    const n = JSON.parse(sessionStorage.getItem(NAV_KEY_) || 'null');
+    if(!n) return;
+    const pr = PRODI.find(p=> p.key===n.prodi);
+    if(pr){
+      state.prodi = pr.key;
+      state.kelas = pr.kelas.includes(n.kelas) ? n.kelas : pr.kelas[0];
+    }
+    // Admin hanya dipulihkan kalau PIN hari ini memang sudah benar di perangkat ini.
+    if(n.role==='admin' && state.adminUnlocked) state.role = 'admin';
+    else state.role = 'ketua';
+    if(['mahasiswa','matkul','upload','rekap','statistik','rekapsp','sp'].includes(n.tab)) state.tab = n.tab;
+    if(n.statView && state.statistik) state.statistik.view = n.statView;
+  }catch(e){}
+}
 function render(){
+  saveNav_();
   // Buang sesi manual DRAFT yang modalnya sudah ditutup tanpa menekan "Simpan Rekap"
   if(state.draftManual){
     const d = state.draftManual;
@@ -8177,6 +8207,7 @@ function compressImage(file){
 // halaman dibuka -- TANPA harus klik tombol "Admin" & masukkan PIN lagi dulu. Ini yang
 // membuat notifikasi akhirnya bisa jalan di komputer juga (dibiarkan terbuka di tab
 // belakang), bukan cuma di HP yang kebetulan tab-nya jarang di-reload.
+restoreNav_();
 if(state.adminUnlocked){
   startAdminNotifPolling();
 }

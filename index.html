@@ -5224,7 +5224,8 @@ function statistikCekTertukar_(groups){
     });
     const top = Object.keys(tally).sort((a,b)=> tally[b]-tally[a]).slice(0,3);
     rows.push({ prodi: me.g.prodi.nama, kode: me.g.prodi.kode, kelas: me.cd.kelas, total: scans.length, bad: bad.length,
-      asal: top.length ? top.join(' / ') : 'tidak dikenali', contoh: bad[0].matkulNama || '-' });
+      asal: top.length ? top.join(' / ') : 'tidak dikenali', contoh: bad[0].matkulNama || '-',
+      kapan: bad.slice().sort((x,y)=> String(x.tanggal).localeCompare(String(y.tanggal))).slice(0,4).map(sc=> (sc.matkulNama||'-')+' \u2014 '+formatDateWeek_(sc.tanggal)).join('; ') });
   });
   rows.sort((a,b)=> (b.bad/b.total)-(a.bad/a.total));
   return { rows, diperiksa };
@@ -5235,8 +5236,8 @@ function renderStatistikCekTertukar_(groups){
   if(!rows.length) return `<div class="note" style="margin-bottom:12px; border-left:3px solid #2f8f5b;">&#10003; <strong>Pemeriksaan data tertukar:</strong> dari ${diperiksa} kelas yang punya scan, tidak ditemukan scan yang tidak cocok dengan mata kuliah kelasnya.</div>`;
   return `<div class="note" style="margin-bottom:12px; border-left:3px solid var(--danger); background:#FDEEEC; padding:12px 14px;">
     <strong>&#9888; Pemeriksaan data tertukar:</strong> ${rows.length} dari ${diperiksa} kelas punya scan yang tidak cocok dengan mata kuliah kelasnya.
-    <div style="overflow-x:auto; margin-top:8px;"><table style="font-size:12.5px;"><thead><tr><th>Kelas</th><th>Scan tidak cocok</th><th>Kemungkinan milik</th><th>Contoh</th></tr></thead><tbody>
-    ${rows.map(r=>`<tr><td>${escapeHtml(r.kode)} ${escapeHtml(r.kelas)}</td><td>${r.bad} dari ${r.total}${r.bad===r.total?' (semua)':''}</td><td>${escapeHtml(r.asal)}</td><td>${escapeHtml(r.contoh)}</td></tr>`).join('')}
+    <div style="overflow-x:auto; margin-top:8px;"><table style="font-size:12.5px;"><thead><tr><th>Kelas</th><th>Scan tidak cocok</th><th>Kemungkinan milik</th><th>Contoh</th><th>Tanggal &amp; minggu scan (untuk dicari di Rekap Kehadiran)</th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td>${escapeHtml(r.kode)} ${escapeHtml(r.kelas)}</td><td>${r.bad} dari ${r.total}${r.bad===r.total?' (semua)':''}</td><td>${escapeHtml(r.asal)}</td><td>${escapeHtml(r.contoh)}</td><td>${r.bad>4 ? escapeHtml(r.kapan)+' &hellip;' : escapeHtml(r.kapan)}</td></tr>`).join('')}
     </tbody></table></div>
     <div style="font-size:12px; margin-top:6px;">Catatan: scan juga dihitung tidak cocok kalau mata kuliahnya pernah dihapus/diganti nama di kelas itu, jadi angka kecil (1&ndash;2 scan) belum tentu tertukar.</div>
   </div>`;

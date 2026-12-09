@@ -5107,13 +5107,56 @@ function prodiGroupHeadingHtml_(prodi, nKelas){
 // sedang aktif di layar (supaya admin/ketua tidak perlu pindah2 kelas manual satu-per-satu
 // hanya utk lihat rekap mana yang masih bolong). Menggunakan batchGetClassData_ yang sama
 // dipakai loadClass(), dijalankan paralel (Promise.all) utk semua kelas prodi ini.
+// ===== LOADER RINGAN KHUSUS STATISTIK =====
+// Statistik (Gabungan / Ceklis Upload / Tabel) hanya butuh: matkul, daftar scan (termasuk flag
+// "direkap"), jadwal libur dan tanggal mulai semester. Isi rekap per-sesi TIDAK dipakai, tapi
+// dulu tetap diambil lewat batchGetClassData_() untuk SEMUA kelas sekaligus (puluhan request
+// per kelas) -- itulah yang bikin Statistik sangat lama. Sekarang cukup 1 request kecil per
+// kelas + pecahan array, dan jumlah request bersamaan dibatasi supaya server tidak kewalahan.
+let _statSlots_ = 0; const _statWait_ = [];
+function _statAcquire_(){ return new Promise(res=>{ const go=()=>{ if(_statSlots_<6){ _statSlots_++; res(); } else _statWait_.push(go); }; go(); }); }
+function _statRelease_(){ _statSlots_--; const n=_statWait_.shift(); if(n) n(); }
+async function batchGetClassDataLite_(base){
+  await _statAcquire_();
+  try{
+    const keys = ['matkul:'+base, 'scans:'+base, 'semesterStart:'+base, 'libur:'+base];
+    let lastErr = null;
+    for(let attempt=0; attempt<2; attempt++){
+      try{
+        const res = await _fetchT_(SHEETS_API_URL + '?keys=' + encodeURIComponent(keys.join(',')), { cache:'no-store' }, 25000);
+        const r = await res.json();
+        if(!r || !r.values) throw new Error('backend tidak mendukung ?keys=');
+        const out = [];
+        for(const k of keys){
+          const e = r.values[k];
+          let item = { found:false, value:null, error:false };
+          if(e && e.found && e.value){
+            try{ item = { found:true, value:JSON.parse(e.value), error:false }; }
+            catch(x){ item = { found:false, value:null, error:true }; }
+            if(item.found && item.value && item.value.__arrShards){
+              const rr = await _resolveArrShards_(k, item.value);
+              item = rr.ok ? { found:true, value:rr.value, error:false } : { found:false, value:null, error:true };
+            }
+          }
+          out.push(item);
+        }
+        return [null, out[0], out[1], { found:false, value:null, error:false }, out[2], out[3]];
+      }catch(e){ lastErr = e; }
+    }
+    console.error('Statistik: muat ringan gagal, pakai cara lengkap:', lastErr);
+    return await batchGetClassData_(base);
+  } finally { _statRelease_(); }
+}
 async function loadStatistikData(prodiKey){
   const prodi = PRODI.find(p=>p.key===prodiKey);
   if(!prodi) return [];
   return Promise.all(prodi.kelas.map(async kelas=>{
     const base = prodiKey+':'+kelas;
-    const [/*roster*/, matkulRes, scansRes, rekapRes, semStartRes, liburRes] = await batchGetClassData_(base);
+    const [/*roster*/, matkulRes, scansRes, rekapRes, semStartRes, liburRes] = await batchGetClassDataLite_(base);
     let matkul = matkulRes.value;
+    // PERBAIKAN STATISTIK D3 TAB: kalau data matkul tersimpan kosong ([]) atau tidak satupun punya hari
+    // kuliah, semua minggu tampil "-" (tidak ada ceklis). Jatuh ke jadwal bawaan SEED_MATKUL.
+    if(Array.isArray(matkul) && SEED_MATKUL[base] && (!matkul.length || !matkul.some(m=>hariArrayOf(m).length))) matkul = null;
     if(!matkul){
       // Kelas ini belum pernah dibuka sama sekali (belum ada data matkul tersimpan) --
       // pakai bawaan SEED_MATKUL supaya jadwalnya tetap kelihatan, sama seperti loadClass().
@@ -6697,7 +6740,7 @@ function attachHandlers(){
     loadClass();
   }));
   document.querySelectorAll('[data-kelas]').forEach(b=> b.addEventListener('click', ()=>{ state.kelas=b.dataset.kelas; loadClass(); }));
-  document.querySelectorAll('[data-tab]').forEach(b=> b.addEventListener('click', ()=>{ state.tab=b.dataset.tab; render(); }));
+  document.querySelectorAll('[data-tab]').forEach(b=> b.addEventListener('click', ()=>{ if(b.dataset.tab==='statistik' && state.tab!=='statistik' && state.statistik && !state.statistik.loading){ state.statistik.prodiKey = null; } state.tab=b.dataset.tab; render(); }));
 
   const statistikRefreshBtn = document.getElementById('statistikRefreshBtn');
   if(statistikRefreshBtn) statistikRefreshBtn.addEventListener('click', ()=>{

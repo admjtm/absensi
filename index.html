@@ -2845,16 +2845,36 @@ function keyBase(){ return state.prodi+':'+state.kelas; }
 // diambil diam-diam di belakang layar dari Google Sheets. Ini murni percepatan tampilan --
 // sumber data yang sebenarnya tetap Google Sheets, cache cuma disk sementara di browser ini.
 const CLASS_CACHE_PREFIX = 'absensi_cache_v1:';
+// Deteksi data kelas yang "salah kelas": hampir semua scan TIDAK cocok dengan daftar mata kuliah
+// kelas ini (baik lewat id maupun nama). Mis. kelas D3 TAB 3C berisi scan TMA milik D4 Manufaktur.
+function classDataLooksForeign_(matkul, scans){
+  try{
+    if(!Array.isArray(scans) || scans.length<5 || !Array.isArray(matkul) || !matkul.length) return false;
+    const ids = new Set(matkul.map(m=> m && m.id));
+    const names = new Set(matkul.map(m=> String((m&&m.nama)||'').trim().toLowerCase()));
+    const cocok = scans.filter(sc=> sc && (ids.has(sc.matkulId) || names.has(String(sc.matkulNama||'').trim().toLowerCase()))).length;
+    return (cocok/scans.length) < 0.2;
+  }catch(e){ return false; }
+}
 function loadCachedClass(base){
   try{
     const raw = localStorage.getItem(CLASS_CACHE_PREFIX+base);
-    return raw ? JSON.parse(raw) : null;
+    if(!raw) return null;
+    const o = JSON.parse(raw);
+    // Cache yang tercatat milik kelas lain, atau isinya jelas bukan milik kelas ini -> BUANG,
+    // jangan ditampilkan (inilah sebab kelas A tampil berisi scan kelas B).
+    if((o && o.base && o.base !== base) || (o && classDataLooksForeign_(o.matkul, o.scans))){
+      try{ localStorage.removeItem(CLASS_CACHE_PREFIX+base); }catch(e){}
+      return null;
+    }
+    return o;
   }catch(e){ return null; }
 }
 function saveCachedClass(base){
+  if(base !== keyBase() || classDataLooksForeign_(state.matkul, state.scans)) return; // jangan simpan data kelas lain ke cache kelas ini
   try{
     localStorage.setItem(CLASS_CACHE_PREFIX+base, JSON.stringify({
-      students: state.students, matkul: state.matkul, scans: state.scans,
+      base: base, students: state.students, matkul: state.matkul, scans: state.scans,
       rekap: state.rekap, semesterStart: state.semesterStart, libur: state.libur,
       savedAt: Date.now(),
     }));
@@ -3274,8 +3294,9 @@ async function prefetchSiblings_(seq){
       // cache lama apa adanya (jangan ditimpa data separuh).
       if(!roster.found || roster.error || scans.error || rekap.error || rekap.incomplete || matkul.error || !Array.isArray(scans.value)) continue;
       try{
+        if(classDataLooksForeign_(matkul.value, scans.value)) continue;
         localStorage.setItem(CLASS_CACHE_PREFIX+base, JSON.stringify({
-          students: roster.value || [], matkul: matkul.value || (c&&c.matkul) || [], scans: scans.value || [],
+          base: base, students: roster.value || [], matkul: matkul.value || (c&&c.matkul) || [], scans: scans.value || [],
           rekap: rekap.value || {}, semesterStart: semStart.value || (c&&c.semesterStart) || DEFAULT_SEMESTER_START,
           libur: libur.error ? ((c&&c.libur)||[]) : (libur.value || []), savedAt: Date.now(),
         }));
@@ -4316,6 +4337,11 @@ function render(){
       <div class="panel" style="padding:10px 16px; margin-bottom:14px; display:flex; align-items:center; gap:10px; border-left:3px solid var(--accent);">
         <span class="mono spin-glyph" style="font-size:16px; line-height:1;">&#8635;</span>
         <span style="font-size:12.5px; color:var(--ink-soft);">${(state.autoRetryCount||0)>0 ? 'Sebagian data rekap belum berhasil dimuat dari server &mdash; mencoba lagi otomatis&hellip; tabel di bawah ini belum final, jangan dijadikan acuan dulu.' : 'Menyegarkan data terbaru dari server&hellip; status kehadiran/rekap di bawah ini bisa berubah sebentar lagi kalau ada rekapan yang baru masuk dari perangkat lain.'}</span>
+      </div>` : ''}
+    ${(!state.loading && (state.tab==='rekap' || state.tab==='upload') && classDataLooksForeign_(state.matkul, state.scans)) ? `
+      <div class="note" style="border-left:3px solid var(--danger); background:#FDEEEC; margin-bottom:14px; padding:12px 14px;">
+        <strong>&#9888; Data scan kelas ini tampaknya milik kelas lain</strong> &mdash; hampir semua scan tidak cocok dengan mata kuliah kelas ${state.kelas} (${currentProdi().nama}). Jangan upload atau isi rekap dulu. Coba muat ulang dari server; kalau tetap sama, berarti datanya memang tersimpan di kelas yang salah di Google Sheets (key <code>scans:${keyBase()}</code>) dan perlu dipindahkan/dihapus oleh Admin.
+        <div style="margin-top:8px;"><button type="button" class="btn btn-primary btn-sm" onclick="try{localStorage.removeItem('${CLASS_CACHE_PREFIX}'+keyBase());}catch(e){} window.__reloadClass_();">&#8635; Hapus cache &amp; muat ulang dari server</button></div>
       </div>` : ''}
     ${(state.loading && state.tab!=='sp') ? '<div class="panel"><div class="empty-state"><div class="glyph">&#9203;</div><p>Memuat data kelas&hellip;</p></div></div>' : renderTabContent()}
   `;

@@ -294,6 +294,8 @@
   }
   .excel-table--fit tbody tr:nth-child(even) td{ background:#FAFBFC; }
   .excel-table--fit td.ket-cell{ text-align:left; white-space:normal; }
+  /* SP yang BARU didapat pada minggu yang sedang ditampilkan */
+  .sp-baru{ color:#0038B8; font-weight:800; }
   .excel-table--fit td.sp-link-cell{ text-align:center; white-space:nowrap; font-size:10.5px; }
   .excel-table--fit a.sp-link{ color:var(--primary); font-weight:600; text-decoration:underline; }
   /* Tabel "Rekap Total Gabungan Semua Mata Kuliah" -- dibedakan dari tabel Rekap per Minggu
@@ -6227,6 +6229,14 @@ function renderWeeklyRecap(){
     const pktos = 0;
     const komp = total.I*1 + total.A*2 + pktos;
     const ket = spKeteranganLengkap(total.A, spFirstWeeks[st.id], week);
+    // Tandai kalau SP-1/2/3 PERTAMA KALI didapat pada minggu ini. Yang diwarnai hanya SP
+    // barunya, riwayat sesudah tanda "|" tetap warna biasa. Baris merah (pindah) dilewati.
+    const fw = spFirstWeeks[st.id];
+    const spBaru = !isPindahKampus_(st) && !!fw && [fw.sp1, fw.sp2, fw.sp3].includes(week);
+    const [ketUtama, ...ketRiwayat] = ket.split(' | ');
+    const ketHtml = spBaru
+      ? `<span class="sp-baru">${escapeHtml(ketUtama)}</span>${ketRiwayat.length ? escapeHtml(' | '+ketRiwayat.join(' | ')) : ''}`
+      : escapeHtml(ket);
     return `<tr${rowPindahCls_(st)}>
       <td class="mono">${i+1}</td>
       <td class="nim">${escapeHtml(st.nim)}</td>
@@ -6238,7 +6248,7 @@ function renderWeeklyRecap(){
       <td class="mono">${pktos}</td>
       <td class="mono" style="font-weight:700;">${komp}</td>
       ${dayCells}
-      <td class="ket-cell">${escapeHtml(ket)}</td>
+      <td class="ket-cell">${ketHtml}</td>
       ${spCellFor(total.A, st)}
     </tr>`;
   }).join('');
@@ -6248,7 +6258,7 @@ function renderWeeklyRecap(){
     <div class="panel-head">
       <div>
         <h2>Rekap Absensi per Minggu &mdash; Kelas ${state.kelas}</h2>
-        <p>Kolom JUMLAH/PKTOS/KOMPENSASI/KETERANGAN dihitung <strong>kumulatif sejak awal semester</strong> sampai akhir minggu terpilih. Kolom per mata kuliah menampilkan catatan minggu itu saja.</p>
+        <p>Kolom JUMLAH/PKTOS/KOMPENSASI/KETERANGAN dihitung <strong>kumulatif sejak awal semester</strong> sampai akhir minggu terpilih. Kolom per mata kuliah menampilkan catatan minggu itu saja. Tulisan <span class="sp-baru">biru navy tebal</span> di KETERANGAN = SP baru didapat pada minggu terpilih.</p>
       </div>
     </div>
     <div class="field" style="max-width:340px; margin-bottom:14px;">

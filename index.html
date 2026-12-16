@@ -4691,15 +4691,17 @@ function renderTabContent(){
 const MAHASISWA_PINDAH_ = {
   'd3tm:1F': ['ibnuaziz', 'naufalalismatullah'],
   'd3tm:1C': ['hafizarfikowahid'],
-  'd3tm:1A': ['muhammadfathanmaliqassariy'],
+  'd3tm:1A': ['muhammadfathanmaliqassariy', 'jhehanessatriaputra'], // Jhehanes Satria Putra -- tidak aktif lagi
   'd3tm:1B': ['naufalafif'], // Naufal Afif
   'd3tab:1B': ['nabilsetiawan'],
-  'd4rpm:1A': ['mraflypashya', 'muhammadraflypashya'], // M Rafly Pashya -- tidak kuliah lagi
+  'd3tab:3C': ['afdalzikrimunif'], // Afdal Zikri Munif -- tidak aktif lagi
+  'd4rpm:1A': ['mraflypashya', 'muhammadraflypashya', 'jovanojunior'], // M Rafly Pashya & Jovano Junior -- tidak kuliah lagi
   'd4tmpr:1B': ['makilalmunawar', 'rakanabiyyialfafa'], // M. Akil Al Munawar & Rakan Abiyyi Alfafa -- tidak kuliah lagi
   'd4rpm:1B': ['fathirakbar', 'faizazdkaarifin'], // Fathir Akbar & Faiz Azdka Arifin -- tidak masuk sejak awal kuliah
 };
 function normNamaPindah_(n){ return String(n||'').toLowerCase().replace(/[^a-z]/g,''); }
 function isPindahKampus_(st, key){
+  if(typeof st.merah === 'boolean') return st.merah; // pilihan Admin di Data Mahasiswa diutamakan
   const list = MAHASISWA_PINDAH_[key || keyBase()];
   if(!list) return false;
   const n = normNamaPindah_(st.nama);
@@ -4717,6 +4719,7 @@ function renderMahasiswa(){
       <td class="nim">${escapeHtml(s.nim)}</td>
       <td>
         <button class="btn btn-ghost btn-sm" data-edit-student="${s.id}">Edit</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-merah-student="${s.id}">${isPindahKampus_(s) ? 'Batal Merah' : 'Merahkan'}</button>
         <button class="btn btn-danger-ghost btn-sm" data-del-student="${s.id}">Hapus</button>
       </td>
     </tr>`).join('');
@@ -4750,7 +4753,7 @@ function renderMahasiswa(){
     </div>
     ${state.students.length ? `
       <table>
-        <thead><tr><th style="width:40px;">No</th><th>Nama</th><th>NIM</th><th style="width:130px;">Aksi</th></tr></thead>
+        <thead><tr><th style="width:40px;">No</th><th>Nama</th><th>NIM</th><th style="width:230px;">Aksi</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>` : `
       <div class="empty-state">
@@ -6979,6 +6982,20 @@ function attachHandlers(){
     state.rosterDirtyAt = Date.now();
     render();
     safeSaveArray('roster:'+keyBase(), 'students', latest=> latest.filter(s=>s.id!==delId));
+  }));
+  document.querySelectorAll('[data-merah-student]').forEach(b=> b.addEventListener('click', async ()=>{
+    const st = state.students.find(s=>s.id===b.dataset.merahStudent);
+    if(!st) return;
+    const merah = !isPindahKampus_(st);
+    st.merah = merah;
+    state.rosterDirtyAt = Date.now();
+    render();
+    const hasil = await safeSaveArray('roster:'+keyBase(), 'students', latest=>{
+      const idx = latest.findIndex(s=>s.id===st.id);
+      if(idx>=0) latest[idx] = {...latest[idx], merah};
+      return latest;
+    });
+    if(hasil && !hasil.ok) alert('Warna merah belum tersimpan di server: '+hasil.error);
   }));
   document.querySelectorAll('[data-edit-student]').forEach(b=> b.addEventListener('click', ()=>{
     const st = state.students.find(s=>s.id===b.dataset.editStudent);

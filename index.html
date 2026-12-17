@@ -285,6 +285,9 @@
   .img-zoom-target{ display:block; cursor:zoom-in; border-radius:6px; transition:transform .15s ease; }
   .excel-table--fit thead th{ padding:4px 3px; font-size:10px; text-align:center; vertical-align:middle; white-space:normal; word-break:break-word; }
   .excel-table--fit tbody td{ white-space:nowrap; }
+  /* Angka 3 digit (S/I/A, Jam, Kompensasi) tidak boleh terpotong: kecilkan padding samping
+     yang sebelumnya tertimpa 10px dari .excel-table tbody td. */
+  .excel-table--fit tbody td.mono{ padding-left:2px; padding-right:2px; text-overflow:clip; }
   .excel-table--fit td.nim, .excel-table--fit td.mono{ font-size:10.5px; }
   /* NIM TIDAK BOLEH terpotong (tanda titik-titik): kolom BP dilebarkan di renderWeeklyRecap,
      dan sel NIM dipaksa satu baris tanpa ellipsis + tanpa letter-spacing. */
@@ -616,6 +619,13 @@
 .img-loading{ padding:36px 12px; text-align:center; color:var(--ink-soft); font-size:13px; }
 .img-loading .spin-glyph{ font-size:22px; display:inline-block; margin-bottom:6px; }
 .img-loading button, .img-loading a{ margin:6px 4px 0; }
+  /* ---- Tabel rekap: lebar kolom mengikuti isi, tidak ada angka terpotong ---- */
+  .excel-table.excel-table--fit{ table-layout:auto; width:100%; }
+  .excel-table.excel-table--fit th, .excel-table.excel-table--fit td{ overflow:visible; text-overflow:clip; }
+  .excel-table.excel-table--fit tbody td{ padding-left:3px; padding-right:3px; }
+  .excel-table.excel-table--fit tbody td.mono{ white-space:nowrap; }
+  .excel-table.excel-table--fit tbody td[colspan="3"]{ white-space:normal !important; }
+  .excel-table.excel-table--fit thead th{ word-break:normal; overflow-wrap:normal; }
 </style>
 </head>
 <body>
@@ -6175,7 +6185,7 @@ function renderWeeklyRecap(){
 
   // Colgroup: setiap kolom S/I/A (total maupun per mata kuliah) diberi bobot lebar yang SAMA,
   // supaya semua kolom simetris dan tabel selalu pas dalam 1 layar tanpa perlu digeser ke samping.
-  const W = { no:30, bp:92, nama:112, jam:42, pktos:34, komp:50, ket:130, sp:58, sia:24, siaSum:34, kosong:46 };
+  const W = { no:30, bp:92, nama:112, jam:42, pktos:34, komp:50, ket:130, sp:58, sia:24, siaSum:38, kosong:46 };
   let colgroupHtml = `<col style="width:${W.no}px;"><col style="width:${W.bp}px;"><col style="width:${W.nama}px;">`;
   colgroupHtml += `<col style="width:${W.siaSum}px;"><col style="width:${W.siaSum}px;"><col style="width:${W.siaSum}px;">`;
   colgroupHtml += `<col style="width:${W.jam}px;"><col style="width:${W.pktos}px;"><col style="width:${W.komp}px;">`;
@@ -8336,6 +8346,27 @@ if(state.adminUnlocked){
 }
 
 loadClass();
+</script>
+<script>
+/* Muatkan seluruh tabel rekap mingguan ke lebar layar (tanpa geser ke samping) */
+(function(){
+  function fit(){
+    document.querySelectorAll('table.excel-table--fit').forEach(function(t){
+      var box=t.parentElement;
+      t.style.zoom='';
+      var avail=box.clientWidth, need=t.offsetWidth;
+      if(!avail || need<=avail) return;
+      var z=avail/need;
+      for(var n=0;n<12;n++){ t.style.zoom=z; if(box.scrollWidth<=box.clientWidth) break; z*=0.96; }
+    });
+  }
+  var queued=false;
+  function queue(){ if(queued) return; queued=true; requestAnimationFrame(function(){ queued=false; fit(); }); }
+  new MutationObserver(queue).observe(document.body,{childList:true,subtree:true});
+  window.addEventListener('resize',queue);
+  if(document.fonts) document.fonts.ready.then(queue);
+  queue();
+})();
 </script>
 </body>
 </html>

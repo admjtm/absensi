@@ -4725,7 +4725,8 @@ function syaratFinal_(){
   if(belumJalan) kurang.push(belumJalan+' sesi minggu terakhir belum terlaksana');
   const n = (jumlah, teks)=>{ if(jumlah) kurang.push(jumlah+' '+teks); };
   n(missingUploadSessions().length, 'sesi belum diupload');
-  n(state.scans.filter(s=>!s.direkap).length, 'scan belum direkap');
+  const belum = state.scans.filter(s=> !s.direkap && !Object.keys(state.rekap[s.id]||{}).length);
+  if(belum.length) kurang.push(belum.length+' scan belum direkap: '+belum.map(s=>formatDate(s.tanggal)+' '+escapeHtml(s.matkulNama||'')).join('; '));
   n(state.scans.filter(s=>s.flagSalah && !s.manual).length, 'berkas ditandai tidak sesuai');
   n(state.scans.filter(s=>rekapNyambungKeRoster(s)===false).length, 'rekap tidak sinkron');
   return kurang;
@@ -5411,6 +5412,20 @@ function renderStatistikCekTertukar_(groups){
     <div style="font-size:12px; margin-top:6px;">Catatan: scan juga dihitung tidak cocok kalau mata kuliahnya pernah dihapus/diganti nama di kelas itu, jadi angka kecil (1&ndash;2 scan) belum tentu tertukar.</div>
   </div>`;
 }
+// Penanda "direkap" di daftar scan tidak ikut ditulis saat rekap disimpan, jadi cek isi rekapnya.
+async function tandaiDirekapDariIsi_(base, scans){
+  const belum = scans.filter(s=>s && s.id && !s.direkap);
+  for(let i=0;i<belum.length;i+=4){
+    await _statAcquire_();
+    try{
+      await Promise.all(belum.slice(i,i+4).map(async s=>{
+        const r = await _safeGetRawPlain_(_rekapSesKey_(base, s.id));
+        const pl = !r.error && r.found && r.value;
+        if(pl && !pl.deleted && pl.data && Object.keys(pl.data).length) s.direkap = true;
+      }));
+    } finally { _statRelease_(); }
+  }
+}
 async function loadStatistikData(prodiKey){
   const prodi = PRODI.find(p=>p.key===prodiKey);
   if(!prodi) return [];
@@ -5427,6 +5442,7 @@ async function loadStatistikData(prodiKey){
       matkul = SEED_MATKUL[base] ? SEED_MATKUL[base].map(m=>({ id:uid(), nama:m.nama, jam:m.jam, hari: m.hari?[m.hari]:[] })) : [];
     }
     matkul.forEach(ensureHariHistory);
+    await tandaiDirekapDariIsi_(base, scansRes.value || []);
     return {
       kelas,
       matkul,

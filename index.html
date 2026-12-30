@@ -4725,7 +4725,7 @@ function syaratFinal_(){
   if(belumJalan) kurang.push(belumJalan+' sesi minggu terakhir belum terlaksana');
   const n = (jumlah, teks)=>{ if(jumlah) kurang.push(jumlah+' '+teks); };
   n(missingUploadSessions().length, 'sesi belum diupload');
-  const belum = state.scans.filter(s=> !s.direkap && !Object.keys(state.rekap[s.id]||{}).length);
+  const belum = state.scans.filter(s=> !s.direkap && !lewatBatasMinggu(s.tanggal) && !tanggalTanpaKolom_(s.tanggal, state.semesterStart) && !Object.keys(state.rekap[s.id]||{}).length);
   if(belum.length) kurang.push(belum.length+' scan belum direkap: '+belum.map(s=>formatDate(s.tanggal)+' '+escapeHtml(s.matkulNama||'')).join('; '));
   n(state.scans.filter(s=>s.flagSalah && !s.manual).length, 'berkas ditandai tidak sesuai');
   n(state.scans.filter(s=>rekapNyambungKeRoster(s)===false).length, 'rekap tidak sinkron');
@@ -6186,12 +6186,12 @@ function spKeteranganLengkap(aJam, fw, uptoWeek){
 // TIDAK tampil di Daftar Scan (yang hanya memuat Senin-Sabtu) maupun di kolom hari tabel rekap.
 function renderScanTanpaKolomPanel_(){
   if(!state.semesterStart) return '';
-  const bad = state.scans.filter(sc=> tanggalTanpaKolom_(sc.tanggal, state.semesterStart))
+  const bad = state.scans.filter(sc=> tanggalTanpaKolom_(sc.tanggal, state.semesterStart) || lewatBatasMinggu(sc.tanggal))
     .sort((a,b)=> (a.tanggal||'').localeCompare(b.tanggal||''));
   if(!bad.length) return '';
   const rows = bad.map(sc=>{
     const d = parseISODate(sc.tanggal);
-    const alasan = (!isNaN(d.getTime()) && d.getDay()===0) ? 'hari Minggu' : 'sebelum tanggal mulai semester';
+    const alasan = (!isNaN(d.getTime()) && d.getDay()===0) ? 'hari Minggu' : (lewatBatasMinggu(sc.tanggal) ? 'sesudah minggu terakhir kelas' : 'sebelum tanggal mulai semester');
     return `<tr>
       <td>${formatDate(sc.tanggal)}<div style="font-size:11px;color:var(--ink-soft);">${alasan}</div></td>
       <td>${escapeHtml(sc.matkulNama||'')}</td>
@@ -6204,7 +6204,7 @@ function renderScanTanpaKolomPanel_(){
   }).join('');
   return `<div class="panel" style="border:1px solid var(--danger,#c0392b);">
     <div class="panel-head"><div><h2>&#9888; Scan dengan tanggal tidak valid (${bad.length})</h2>
-    <p>Scan di bawah bertanggal <strong>Minggu</strong> atau sebelum semester dimulai, sehingga tidak punya kolom di tabel rekap dan tidak muncul di Daftar Scan. Biasanya salah tanggal saat upload. Kalau salah, klik <strong>Hapus</strong> lalu minta Ketua Kelas upload ulang dengan tanggal yang benar.</p></div></div>
+    <p>Scan di bawah bertanggal <strong>Minggu</strong>, sebelum semester dimulai, atau sesudah minggu terakhir kelas, sehingga tidak punya kolom di tabel rekap dan tidak muncul di Daftar Scan. Biasanya salah tanggal saat upload. Kalau salah, klik <strong>Hapus</strong> lalu minta Ketua Kelas upload ulang dengan tanggal yang benar.</p></div></div>
     <table><thead><tr><th>Tanggal</th><th>Mata Kuliah</th><th>Status</th><th style="width:200px;">Aksi</th></tr></thead><tbody>${rows}</tbody></table>
   </div>`;
 }
@@ -7804,7 +7804,7 @@ function allSessionDatesForMatkul(mk, uptoDate){
     if(scanMatchesMatkul_(sc, mk) && parseISODate(sc.tanggal) <= uptoDate){
       // Scan bertanggal Minggu / sebelum semester yang BELUM direkap = hampir pasti salah tanggal
       // (bukan pertemuan nyata) -> JANGAN dihitung Alfa otomatis. Muncul di panel peringatan.
-      if(!sc.direkap && tanggalTanpaKolom_(sc.tanggal, state.semesterStart)) return;
+      if(!sc.direkap && (tanggalTanpaKolom_(sc.tanggal, state.semesterStart) || lewatBatasMinggu(sc.tanggal))) return;
       set.add(sc.tanggal);
     }
   });
@@ -7997,11 +7997,11 @@ function expectedSessionDatesForMatkul_g(mk, uptoDate, semesterStart){
   }
   return dates;
 }
-function allSessionDatesForMatkul_g(mk, uptoDate, semesterStart, scans){
+function allSessionDatesForMatkul_g(mk, uptoDate, semesterStart, scans, kelas){
   const set = new Set(expectedSessionDatesForMatkul_g(mk, uptoDate, semesterStart));
   (scans||[]).forEach(sc=>{
     if(scanMatchesMatkul_(sc, mk) && parseISODate(sc.tanggal) <= uptoDate){
-      if(!sc.direkap && tanggalTanpaKolom_(sc.tanggal, semesterStart)) return;
+      if(!sc.direkap && (tanggalTanpaKolom_(sc.tanggal, semesterStart) || lewatBatasMinggu(sc.tanggal, kelas, semesterStart))) return;
       set.add(sc.tanggal);
     }
   });
@@ -8027,7 +8027,7 @@ function cumulativeAJam_g(uptoDate, classData, studentId){
   let A = 0;
   classData.matkul.forEach(mk=>{
     const jam = mk.jam||1;
-    allSessionDatesForMatkul_g(mk, uptoDate, classData.semesterStart, classData.scans).forEach(tanggal=>{
+    allSessionDatesForMatkul_g(mk, uptoDate, classData.semesterStart, classData.scans, classData.kelas).forEach(tanggal=>{
       if(sebelumMulaiMahasiswa_(studentId, tanggal, classData.semesterStart)) return; // mahasiswa baru: belum dihitung
       const sc = findScanForSession_g(classData.scans, mk, tanggal);
       if(isLiburSesi_g(classData.libur, mk.id, tanggal) && !sc) return;

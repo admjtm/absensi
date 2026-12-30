@@ -4674,6 +4674,156 @@ function renderTabnav(){
   </div>`;
 }
 
+/* ---------------- Finalisasi kelas (kunci upload Ketua Kelas) ---------------- */
+const _finalMem_ = {}, _finalCek_ = {};
+function isFinal_(base){
+  base = base || keyBase();
+  if(base in _finalMem_) return _finalMem_[base];
+  try{ return localStorage.getItem('absensi_final_v1:'+base)==='1'; }catch(e){ return false; }
+}
+function setFinalLokal_(base, v){
+  _finalMem_[base] = v;
+  try{ localStorage.setItem('absensi_final_v1:'+base, v?'1':'0'); }catch(e){}
+}
+// Baca status dari server. Return null kalau gagal dibaca.
+async function bacaFinal_(base){
+  const r = await safeGetRaw('final:'+base);
+  if(r.error) return null;
+  const v = !!(r.found && r.value && r.value.final);
+  setFinalLokal_(base, v);
+  return v;
+}
+function segarkanFinal_(){
+  const base = keyBase();
+  if(Date.now() - (_finalCek_[base]||0) < 60000) return;
+  _finalCek_[base] = Date.now();
+  const lama = isFinal_(base);
+  bacaFinal_(base).then(v=>{ if(v!==null && v!==lama && base===keyBase()) render(); });
+}
+// Dipanggil tepat sebelum Ketua Kelas menyimpan sesuatu (halaman lama yang masih terbuka ikut terkunci).
+async function tolakFinal_(){
+  if(state.role==='admin') return false;
+  const v = await bacaFinal_(keyBase());
+  if(v===null){ alert('Status finalisasi belum bisa dicek. Periksa koneksi lalu coba lagi.'); return true; }
+  if(v){ alert('Rekap kelas ini sudah difinalisasi. Hubungi Admin kalau ada yang perlu diubah.'); render(); }
+  return v;
+}
+function syaratFinal_(){
+  const senin = weekMondayOf(maxWeekKelas(), state.semesterStart);
+  let belumJalan = 0;
+  for(let i=0;i<6;i++){
+    const tgl = toISO(addDaysDate(senin,i));
+    if(tgl <= todayStr()) continue;
+    state.matkul.forEach(mk=>{
+      if(hariArrayOfAtDate(mk, tgl, state.semesterStart).includes(dayNameOfDate(parseISODate(tgl))) && !isLiburSesi(mk.id, tgl) && !state.scans.some(s=>scanMatchesMatkul_(s,mk) && s.tanggal===tgl)) belumJalan++;
+    });
+  }
+  const kurang = [];
+  if(_pktosPending_) kurang.push('Jam PKTOS masih disimpan, tunggu sebentar lalu buka lagi');
+  if(state.loading || state.refreshing || state.scansLoadError) kurang.push('Data kelas belum selesai dimuat');
+  if(todayStr() < toISO(senin)) kurang.push('Belum masuk minggu terakhir ('+weekName(maxWeekKelas())+')');
+  if(belumJalan) kurang.push(belumJalan+' sesi minggu terakhir belum terlaksana');
+  const n = (jumlah, teks)=>{ if(jumlah) kurang.push(jumlah+' '+teks); };
+  n(missingUploadSessions().length, 'sesi belum diupload');
+  n(state.scans.filter(s=>!s.direkap).length, 'scan belum direkap');
+  n(state.scans.filter(s=>s.flagSalah && !s.manual).length, 'berkas ditandai tidak sesuai');
+  n(state.scans.filter(s=>rekapNyambungKeRoster(s)===false).length, 'rekap tidak sinkron');
+  return kurang;
+}
+function renderFinalPanel_(){
+  if(!state.semesterStart) return '';
+  segarkanFinal_();
+  segarkanPktos_();
+  const final = isFinal_();
+  if(!final && state.summaryWeek!==maxWeekKelas()) return '';
+  const admin = state.role==='admin';
+  let isi;
+  if(final){
+    isi = '<p class="note">&#128274; <strong>Sudah difinalisasi.</strong> Ketua Kelas tidak bisa upload lagi. Perubahan hanya bisa dilakukan Admin.</p>'
+      + (admin ? '<button class="btn btn-ghost btn-sm" data-final="buka">Buka kunci</button>' : '');
+  } else if(!admin){
+    isi = '<p class="note">Belum difinalisasi. Finalisasi dilakukan oleh Admin.</p>';
+  } else {
+    const kurang = syaratFinal_();
+    isi = kurang.length
+      ? '<p class="note">Belum bisa difinalisasi:</p><ul>'+kurang.map(k=>'<li>'+k+'</li>').join('')+'</ul><button class="btn btn-primary" disabled>Finalisasi</button>'
+      : '<label style="display:flex; gap:8px; align-items:center; margin-bottom:10px;"><input type="checkbox" id="finalPktos"> PKTOS sudah selesai diisi</label><button class="btn btn-primary" data-final="kunci">Finalisasi</button>';
+  }
+  return '<div class="panel"><div class="panel-head"><div><h2>Finalisasi &mdash; Kelas '+state.kelas+'</h2></div></div>'+isi+'</div>';
+}
+document.addEventListener('click', async e=>{
+  const b = e.target.closest('[data-final]');
+  if(!b || state.role!=='admin') return;
+  const kunci = b.dataset.final==='kunci', base = keyBase();
+  if(kunci){
+    const cb = document.getElementById('finalPktos');
+    if(!cb || !cb.checked){ alert('Centang dulu "PKTOS sudah selesai diisi".'); return; }
+    if(syaratFinal_().length){ render(); return; }
+  }
+  if(!confirm(kunci ? 'Finalisasi kelas ini? Ketua Kelas tidak bisa upload lagi.' : 'Buka kunci? Ketua Kelas bisa upload lagi.')) return;
+  b.disabled = true; b.textContent = 'Menyimpan...';
+  const r = await safeSet('final:'+base, { final:kunci, at:new Date().toISOString() });
+  if(!r.ok || await bacaFinal_(base)!==kunci) alert('Gagal menyimpan finalisasi. Coba lagi.');
+  render();
+});
+
+/* ---------------- Jam PKTOS (diisi Admin, dihitung di minggu terakhir) ---------------- */
+const _pktosMem_ = {}, _pktosCek_ = {};
+let _pktosPending_ = 0;
+function pktosData_(base){
+  base = base || keyBase();
+  if(!_pktosMem_[base]){
+    try{ _pktosMem_[base] = JSON.parse(localStorage.getItem('absensi_pktos_v1:'+base)) || {}; }catch(e){ _pktosMem_[base] = {}; }
+  }
+  return _pktosMem_[base];
+}
+function setPktosLokal_(base, data){
+  _pktosMem_[base] = data;
+  try{ localStorage.setItem('absensi_pktos_v1:'+base, JSON.stringify(data)); }catch(e){}
+}
+// PKTOS hanya muncul & dihitung di minggu terakhir kelas.
+function pktos_(stId, week){ return week===maxWeekKelas() ? (Number(pktosData_()[stId])||0) : 0; }
+function segarkanPktos_(){
+  const base = keyBase();
+  if(_pktosPending_ || Date.now() - (_pktosCek_[base]||0) < 60000) return;
+  _pktosCek_[base] = Date.now();
+  safeGetRaw('pktos:'+base).then(r=>{
+    if(r.error){ _pktosCek_[base] = 0; return; }
+    const baru = (r.found && r.value) || {};
+    if(_pktosPending_ || JSON.stringify(baru)===JSON.stringify(pktosData_(base))) return;
+    setPktosLokal_(base, baru);
+    if(base===keyBase()) render();
+  });
+}
+// Perbarui angka di layar tanpa render ulang, supaya kursor tidak lompat saat mengisi.
+function tampilkanPktos_(stId){
+  const v = pktos_(stId, state.summaryWeek);
+  document.querySelectorAll('[data-pktos-view="'+stId+'"]').forEach(el=>{ el.textContent = v; });
+  document.querySelectorAll('[data-komp="'+stId+'"]').forEach(el=>{ el.textContent = Number(el.dataset.dasar) + v; });
+}
+document.addEventListener('change', async e=>{
+  const inp = e.target.closest('[data-pktos-input]');
+  if(!inp || state.role!=='admin') return;
+  const base = keyBase(), id = inp.dataset.pktosInput, nilai = Number(inp.value||0);
+  if(!(nilai>=0)){ alert('Jam PKTOS harus angka 0 atau lebih.'); inp.value = pktosData_(base)[id]||''; return; }
+  const lama = pktosData_(base)[id]||0;
+  setPktosLokal_(base, { ...pktosData_(base), [id]:nilai });
+  tampilkanPktos_(id);
+  _pktosPending_++; inp.style.borderColor = 'orange';
+  const r = await _queuedSave('pktos:'+base, async ()=>{
+    const lalu = await safeGetRaw('pktos:'+base);
+    if(lalu.error) return { ok:false };
+    return safeSet('pktos:'+base, { ...((lalu.found && lalu.value) || {}), [id]:nilai });
+  });
+  _pktosPending_--;
+  inp.style.borderColor = r.ok ? '' : 'red';
+  if(!r.ok){
+    setPktosLokal_(base, { ...pktosData_(base), [id]:lama });
+    if(base===keyBase()) tampilkanPktos_(id);
+    alert('Jam PKTOS gagal disimpan. Isi ulang setelah koneksi stabil.');
+  }
+});
+
 function renderTabContent(){
   // Proteksi tambahan: kalau Ketua Kelas nyasar ke tab mahasiswa/matkul (mis. lewat state lama),
   // paksa balik ke tab upload -- bukan cuma disembunyikan tombolnya di navigasi.
@@ -4683,6 +4833,10 @@ function renderTabContent(){
   if(state.tab==='mahasiswa') return renderMahasiswa();
   if(state.tab==='matkul') return renderMatkul();
   if(state.tab==='upload'){
+    if(state.role==='ketua'){
+      segarkanFinal_();
+      if(isFinal_()) return `<div class="panel"><div class="empty-state"><div class="glyph">&#128274;</div><h3>Upload Absensi Kelas ${state.kelas} sudah ditutup</h3><p>Rekap sudah difinalisasi. Hubungi Admin kalau ada yang perlu diubah.</p></div></div>`;
+    }
     // Menu Upload Absensi di sisi Ketua Kelas dikunci PIN harian -- Admin selalu bisa
     // langsung masuk tanpa PIN (sudah lewat gerbang PIN Admin sendiri).
     if(state.role==='ketua' && !isKetuaUploadUnlockedToday()){
@@ -6044,6 +6198,7 @@ function renderSummaryMatrix(){
       <div class="empty-state"><div class="glyph">&#128202;</div><h3>Belum bisa ditampilkan</h3><p>Lengkapi data mahasiswa dan mata kuliah terlebih dahulu.</p></div></div>`;
   }
 
+  segarkanPktos_();
   const weekPanel = renderWeeklyRecap();
 
   // ---- Tabel total gabungan semua mata kuliah (dalam jam) ----
@@ -6056,8 +6211,12 @@ function renderSummaryMatrix(){
       S += d.Sjam; I += d.Ijam; A += d.Ajam;
     });
     const jumlah = S+I+A;
-    const pktos = 0;
-    const komp = I*1 + A*2 + pktos;
+    const pktos = pktos_(st.id, state.summaryWeek);
+    const dasar = S*0 + I*1 + A*2;
+    const komp = dasar + pktos;
+    const selPktos = (state.role==='admin' && state.summaryWeek===maxWeekKelas())
+      ? `<input type="number" min="0" step="any" inputmode="decimal" data-pktos-input="${st.id}" value="${pktos||''}" placeholder="0" aria-label="Jam PKTOS ${escapeHtml(st.nama)}" style="width:64px; text-align:center;">`
+      : pktos;
     return `<tr${rowPindahCls_(st)}>
       <td class="mono" style="text-align:center;">${i+1}</td>
       <td class="nim" style="text-align:center;">${escapeHtml(st.nim)}</td>
@@ -6066,8 +6225,8 @@ function renderSummaryMatrix(){
       <td class="mono col-i" style="text-align:center;">${I}</td>
       <td class="mono col-a" style="text-align:center;">${A}</td>
       <td class="mono col-jumlah" style="text-align:center;">${jumlah}</td>
-      <td class="mono" style="text-align:center;">${pktos}</td>
-      <td class="mono col-komp" style="text-align:center;">${komp}</td>
+      <td class="mono" style="text-align:center;">${selPktos}</td>
+      <td class="mono col-komp" style="text-align:center;" data-komp="${st.id}" data-dasar="${dasar}">${komp}</td>
     </tr>`;
   }).join('');
 
@@ -6076,6 +6235,7 @@ function renderSummaryMatrix(){
     <div class="panel-head">
       <div><h2>Rekap Total Gabungan Semua Mata Kuliah &mdash; Kelas ${state.kelas}</h2><p>Jumlah jam S/I/A dari seluruh mata kuliah dijumlahkan per mahasiswa. JUMLAH KOMPENSASI dihitung dari total gabungan ini.</p></div>
     </div>
+    <p class="note"><strong>Jumlah Kompensasi = (S &times; 0) + (I &times; 1) + (A &times; 2) + PKTOS</strong><br>S = Sakit, I = Izin, A = Alpa. Dihitung dalam jam; PKTOS ditambahkan di minggu terakhir.</p>
     <div style="margin-bottom:14px;">
       <button class="btn btn-ghost btn-sm" id="exportTotalExcelBtn">&#8595; Download Excel (Rekap Total)</button>
     </div>
@@ -6087,12 +6247,12 @@ function renderSummaryMatrix(){
             <th rowspan="2">BP</th>
             <th rowspan="2">NAMA</th>
             <th colspan="3">TOTAL JAM (S / I / A)</th>
-            <th rowspan="2">JUMLAH<br>JAM</th>
+            <th rowspan="2">JUMLAH<br>JAM<br><small style="white-space:nowrap;">S+I+A</small></th>
             <th rowspan="2">PKTOS</th>
-            <th rowspan="2">JUMLAH<br>KOMPENSASI</th>
+            <th rowspan="2">JUMLAH<br>KOMPENSASI<br><small style="white-space:nowrap;">(S&times;0)+(I&times;1)</small><br><small style="white-space:nowrap;">+(A&times;2)+PKTOS</small></th>
           </tr>
           <tr>
-            <th>S</th><th>I</th><th>A</th>
+            <th>S<br><small style="white-space:nowrap;">&times;0</small></th><th>I<br><small style="white-space:nowrap;">&times;1</small></th><th>A<br><small style="white-space:nowrap;">&times;2</small></th>
           </tr>
         </thead>
         <tbody>${totalRows}</tbody>
@@ -6100,6 +6260,7 @@ function renderSummaryMatrix(){
     </div>
     <p class="note">Total jam seluruh mata kuliah (${state.matkul.length} matkul): <strong>${totalJamSemuaMatkul}</strong> jam. Sesi yang scan-nya belum diupload atau belum direkap admin otomatis dihitung <strong>Alpa</strong> untuk semua mahasiswa sampai admin mengisi rekap kehadiran sebenarnya.</p>
   </div>
+  ${renderFinalPanel_()}
 
   <div class="panel">
     <div class="panel-head">
@@ -6185,7 +6346,7 @@ function renderWeeklyRecap(){
 
   // Colgroup: setiap kolom S/I/A (total maupun per mata kuliah) diberi bobot lebar yang SAMA,
   // supaya semua kolom simetris dan tabel selalu pas dalam 1 layar tanpa perlu digeser ke samping.
-  const W = { no:30, bp:92, nama:112, jam:42, pktos:34, komp:50, ket:130, sp:58, sia:24, siaSum:38, kosong:46 };
+  const W = { no:30, bp:92, nama:112, jam:42, pktos:34, komp:78, ket:130, sp:58, sia:24, siaSum:38, kosong:46 };
   let colgroupHtml = `<col style="width:${W.no}px;"><col style="width:${W.bp}px;"><col style="width:${W.nama}px;">`;
   colgroupHtml += `<col style="width:${W.siaSum}px;"><col style="width:${W.siaSum}px;"><col style="width:${W.siaSum}px;">`;
   colgroupHtml += `<col style="width:${W.jam}px;"><col style="width:${W.pktos}px;"><col style="width:${W.komp}px;">`;
@@ -6239,7 +6400,7 @@ function renderWeeklyRecap(){
       return acc;
     },{S:0,I:0,A:0});
     const jumlahJam = total.S+total.I+total.A;
-    const pktos = 0;
+    const pktos = pktos_(st.id, week);
     const komp = total.I*1 + total.A*2 + pktos;
     const ket = spKeteranganLengkap(total.A, spFirstWeeks[st.id], week);
     // Tandai kalau SP-1/2/3 PERTAMA KALI didapat pada minggu ini. Yang diwarnai hanya SP
@@ -6258,8 +6419,8 @@ function renderWeeklyRecap(){
       <td class="mono sia-cell">${total.I}</td>
       <td class="mono sia-cell">${total.A}</td>
       <td class="mono" style="font-weight:700;">${jumlahJam}</td>
-      <td class="mono">${pktos}</td>
-      <td class="mono" style="font-weight:700;">${komp}</td>
+      <td class="mono" data-pktos-view="${st.id}">${pktos}</td>
+      <td class="mono" style="font-weight:700;" data-komp="${st.id}" data-dasar="${komp-pktos}">${komp}</td>
       ${dayCells}
       <td class="ket-cell">${ketHtml}</td>
       ${spCellFor(total.A, st)}
@@ -6301,15 +6462,15 @@ function renderWeeklyRecap(){
             <th rowspan="3">BP</th>
             <th rowspan="3">NAMA</th>
             <th colspan="3">JUMLAH</th>
-            <th rowspan="3">JUMLAH<br>JAM</th>
+            <th rowspan="3">JUMLAH<br>JAM<br><small style="white-space:nowrap;">S+I+A</small></th>
             <th rowspan="3">PKTOS</th>
-            <th rowspan="3">JUMLAH<br>KOMPENSASI</th>
+            <th rowspan="3">JUMLAH<br>KOMPENSASI<br><small style="white-space:nowrap;">(S&times;0)+(I&times;1)</small><br><small style="white-space:nowrap;">+(A&times;2)+PKTOS</small></th>
             ${dayHeaderCells}
             <th rowspan="3">KETERANGAN</th>
             <th rowspan="3">LIHAT<br>SP</th>
           </tr>
           <tr>
-            <th rowspan="2" class="sia-cell">S</th><th rowspan="2" class="sia-cell">I</th><th rowspan="2" class="sia-cell">A</th>
+            <th rowspan="2" class="sia-cell">S<br><small style="white-space:nowrap;">&times;0</small></th><th rowspan="2" class="sia-cell">I<br><small style="white-space:nowrap;">&times;1</small></th><th rowspan="2" class="sia-cell">A<br><small style="white-space:nowrap;">&times;2</small></th>
             ${matkulSubHeaderCells}
           </tr>
           <tr>
@@ -7155,6 +7316,7 @@ function attachHandlers(){
     if(!matkulId || !tanggal || !file || !file.size){ alert('Lengkapi semua isian.'); return; }
     if(isHariMinggu_(tanggal)){ alert(PESAN_TANGGAL_MINGGU); return; } // lapis 3: jaga-jaga kalau lapis 1-2 terlewati
     if(lewatBatasMinggu(tanggal)){ alert(pesanLewatBatas_()); return; }
+    if(await tolakFinal_()) return;
     const mk = state.matkul.find(m=>m.id===matkulId);
     // CEK DUPLIKAT: matkul + tanggal yang sama yang sudah punya scan dokumen -> tolak dengan peringatan.
     // (Sesi manual tanpa dokumen tidak dihitung, supaya scan dokumen tetap bisa diupload belakangan.)
@@ -7281,6 +7443,7 @@ function attachHandlers(){
     inp.addEventListener('change', async ()=>{
       const file = inp.files && inp.files[0];
       if(!file) return;
+      if(await tolakFinal_()) return;
       if(!confirm('Berkas lama untuk "' + sc.matkulNama + '" tanggal ' + formatDate(sc.tanggal) + ' akan DITIMPA dengan berkas baru ini. Lanjutkan?')) return;
       const oldText = b.textContent;
       b.disabled = true; b.textContent = 'Mengunggah...';
@@ -7329,7 +7492,8 @@ function attachHandlers(){
       return latest;
     });
   });
-  document.querySelectorAll('[data-quick-libur]').forEach(b=> b.addEventListener('click', ()=>{
+  document.querySelectorAll('[data-quick-libur]').forEach(b=> b.addEventListener('click', async ()=>{
+    if(await tolakFinal_()) return;
     const sel = document.getElementById('liburMatkulSelect');
     const tgl = document.getElementById('liburTanggalInput');
     if(sel) sel.value = b.dataset.quickLibur;
@@ -8193,8 +8357,8 @@ function buildRekapMingguanBlocks_(weekNumbers){
       },{S:0,I:0,A:0});
       setCell(r,colS,total.S); setCell(r,colI,total.I); setCell(r,colA,total.A);
       setCell(r,colJUMLAH,total.S+total.I+total.A);
-      setCell(r,colPKTOS,0);
-      setCell(r,colKOMP, total.I*1 + total.A*2 + 0);
+      setCell(r,colPKTOS,pktos_(st.id, week));
+      setCell(r,colKOMP, total.I*1 + total.A*2 + pktos_(st.id, week));
       setCell(r,ketCol, spKeteranganLengkap(total.A, spFirstWeeks[st.id], week));
       r++;
     });
@@ -8218,7 +8382,7 @@ function exportTotalRecapExcel(){
     ['PROGRAM STUDI ' + (currentProdi()?currentProdi().nama.toUpperCase():'')],
     ['KELAS : ' + state.kelas],
     [],
-    ['No','BP','NAMA','S (Jam)','I (Jam)','A (Jam)','JUMLAH JAM','PKTOS','JUMLAH KOMPENSASI'],
+    ['No','BP','NAMA','S (Jam) x0','I (Jam) x1','A (Jam) x2','JUMLAH JAM (S+I+A)','PKTOS (Jam)','JUMLAH KOMPENSASI (Sx0)+(Ix1)+(Ax2)+PKTOS'],
   ];
   state.students.forEach((st,i)=>{
     let S=0,I=0,A=0;
@@ -8227,7 +8391,7 @@ function exportTotalRecapExcel(){
       S += d.Sjam; I += d.Ijam; A += d.Ajam;
     });
     const jumlah = S+I+A;
-    const pktos = 0;
+    const pktos = pktos_(st.id, state.summaryWeek);
     const komp = I*1 + A*2 + pktos;
     data.push([i+1, st.nim, st.nama, S, I, A, jumlah, pktos, komp]);
   });

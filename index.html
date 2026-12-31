@@ -627,7 +627,11 @@
   .excel-table.excel-table--fit tbody td[colspan="3"]{ white-space:normal !important; }
   .excel-table.excel-table--fit thead th{ word-break:normal; overflow-wrap:normal; }
   @media (max-width:899px){
-    .excel-table.excel-table--fit{ width:max-content; min-width:100%; }
+    .excel-table.excel-table--fit{ table-layout:fixed; }
+    .excel-table.excel-table--fit th, .excel-table.excel-table--fit td{ min-width:0; padding:6px 4px; overflow-wrap:anywhere; }
+    .excel-table.excel-table--fit thead th{ text-align:center; vertical-align:middle; }
+    /* baris judul ke-2 & ke-3 (S/I/A) jangan ikut aturan kolom No/Nama */
+    .excel-table.excel-table--fit thead tr:not(:first-child) th{ position:static; text-align:center; }
   }
 </style>
 </head>
@@ -7647,15 +7651,28 @@ function attachHandlers(){
     const box = wrap.parentElement;
     const cols = wrap.querySelectorAll('colgroup col');
     let natural = 0;
-    cols.forEach(c=>{ natural += parseFloat(c.style.width) || 0; });
+    cols.forEach(c=>{ natural += parseFloat(c.dataset.asli || c.style.width) || 0; });
     const avail = box ? box.clientWidth - 4 : 0;
     // Di HP/tablet kecil: JANGAN diperkecil paksa (bikin teks dempet & terpotong).
     // Tabel tampil ukuran normal dan digeser ke samping.
     const tbl = wrap.querySelector('table');
     if(window.innerWidth <= 899){
-      if(tbl && natural) tbl.style.width = natural+'px';
+      // HP: lebar kolom seragam & presisi (S/I/A semua sama lebar)
+      if(tbl && cols.length){
+        let total = 0;
+        cols.forEach((c,i)=>{
+          if(!c.dataset.asli) c.dataset.asli = c.style.width;
+          const asli = parseFloat(c.dataset.asli), n = cols.length;
+          let w = i===0 ? 36 : i===1 ? 100 : i===2 ? 150 : i<6 ? 40 : i===6 ? 66 : i===7 ? 60 : i===8 ? 108
+                : i===n-2 ? 180 : i===n-1 ? 64 : asli===46 ? 96 : 40;
+          c.style.width = w+'px';
+          total += w;
+        });
+        tbl.style.width = total+'px';
+      }
       return 1;
     }
+    cols.forEach(c=>{ if(c.dataset.asli) c.style.width = c.dataset.asli; });
     if(tbl) tbl.style.width = '';
     if(!natural || avail<=0) return 1;
     return Math.min(1, avail / natural);

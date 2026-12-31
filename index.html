@@ -2825,6 +2825,7 @@ let state = {
                       // terpisah, itu sebabnya dua panel ini bisa menunjukkan minggu yang berbeda).
   scanListWeek: null, // minggu yang sedang ditampilkan di "Daftar Scan" (null = belum diset, default ke minggu berjalan)
   uploadGridWeek: null, // minggu yang sedang ditampilkan di grid kartu tab "Upload Absensi" (null = belum diset, default ke minggu berjalan)
+  totalZoom: 1, // level zoom tabel "Rekap Total Gabungan"
   rekapZoom: 1, // level zoom tabel "Rekap Absensi per Minggu" (1 = 100%, di-reset tiap reload halaman)
   semesterStart: null, // 'YYYY-MM-DD', tanggal Senin minggu pertama semester (per kelas)
   notifications: [], // riwayat notifikasi upload untuk Admin: {id, prodi, kelas, matkul, tanggalKuliah, timestamp, read}
@@ -6259,10 +6260,17 @@ function renderSummaryMatrix(){
       <div><h2>Rekap Total Gabungan Semua Mata Kuliah &mdash; Kelas ${state.kelas}</h2><p>Jumlah jam S/I/A dari seluruh mata kuliah dijumlahkan per mahasiswa. JUMLAH KOMPENSASI dihitung dari total gabungan ini.</p></div>
     </div>
     <p class="note"><strong>Jumlah Kompensasi = (S &times; 0) + (I &times; 1) + (A &times; 2) + PKTOS</strong><br>S = Sakit, I = Izin, A = Alpa. Dihitung dalam jam; PKTOS ditambahkan di minggu terakhir.</p>
-    <div style="margin-bottom:14px;">
+    <div style="margin-bottom:14px; display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
       <button class="btn btn-ghost btn-sm" id="exportTotalExcelBtn">&#8595; Download Excel (Rekap Total)</button>
+      <div style="display:flex; align-items:center; gap:4px; border:1px solid var(--line-strong); border-radius:8px; padding:2px;">
+        <button type="button" class="btn btn-ghost btn-sm" data-total-zoom="out" title="Perkecil tampilan tabel" style="padding:4px 10px;">&minus;</button>
+        <span class="mono" id="totalZoomLabel" style="font-size:12px; min-width:42px; text-align:center;">${Math.round((state.totalZoom||1)*100)}%</span>
+        <button type="button" class="btn btn-ghost btn-sm" data-total-zoom="in" title="Perbesar tampilan tabel" style="padding:4px 10px;">&plus;</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-total-zoom="reset" title="Kembali ke 100%" style="padding:4px 10px; font-size:11px;">Reset</button>
+      </div>
     </div>
     <div style="overflow-x:auto;">
+      <div id="totalZoomWrap" style="zoom:${state.totalZoom||1};">
       <table class="excel-table-total">
         <thead>
           <tr>
@@ -6280,6 +6288,7 @@ function renderSummaryMatrix(){
         </thead>
         <tbody>${totalRows}</tbody>
       </table>
+      </div>
     </div>
     <p class="note">Total jam seluruh mata kuliah (${state.matkul.length} matkul): <strong>${totalJamSemuaMatkul}</strong> jam. Sesi yang scan-nya belum diupload atau belum direkap admin otomatis dihitung <strong>Alpa</strong> untuk semua mahasiswa sampai admin mengisi rekap kehadiran sebenarnya.</p>
   </div>
@@ -8570,6 +8579,19 @@ function compressImage(file){
 // halaman dibuka -- TANPA harus klik tombol "Admin" & masukkan PIN lagi dulu. Ini yang
 // membuat notifikasi akhirnya bisa jalan di komputer juga (dibiarkan terbuka di tab
 // belakang), bukan cuma di HP yang kebetulan tab-nya jarang di-reload.
+// Zoom tabel Rekap Total Gabungan (50% - 300%)
+document.addEventListener('click', (e)=>{
+  const btn = e.target.closest('[data-total-zoom]');
+  if(!btn) return;
+  const act = btn.dataset.totalZoom;
+  const z = act==='reset' ? 1 : (state.totalZoom||1) + (act==='in' ? 0.1 : -0.1);
+  state.totalZoom = Math.min(3, Math.max(0.5, Math.round(z*10)/10));
+  const wrap = document.getElementById('totalZoomWrap');
+  const label = document.getElementById('totalZoomLabel');
+  if(wrap) wrap.style.zoom = state.totalZoom;
+  if(label) label.textContent = Math.round(state.totalZoom*100)+'%';
+});
+
 restoreNav_();
 if(state.adminUnlocked){
   startAdminNotifPolling();

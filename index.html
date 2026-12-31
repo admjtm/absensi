@@ -626,6 +626,9 @@
   .excel-table.excel-table--fit tbody td.mono{ white-space:nowrap; }
   .excel-table.excel-table--fit tbody td[colspan="3"]{ white-space:normal !important; }
   .excel-table.excel-table--fit thead th{ word-break:normal; overflow-wrap:normal; }
+  @media (max-width:899px){
+    .excel-table.excel-table--fit{ width:max-content; min-width:100%; }
+  }
 </style>
 </head>
 <body>
@@ -8564,6 +8567,7 @@ loadClass();
     document.querySelectorAll('table.excel-table--fit').forEach(function(t){
       var box=t.parentElement;
       t.style.zoom='';
+      if(window.innerWidth<=899) return; // HP: ukuran normal, geser ke samping
       var avail=box.clientWidth, need=t.offsetWidth;
       if(!avail || need<=avail) return;
       var z=avail/need;

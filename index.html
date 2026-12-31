@@ -633,6 +633,14 @@
     /* baris judul ke-2 & ke-3 (S/I/A) jangan ikut aturan kolom No/Nama */
     .excel-table.excel-table--fit thead tr:not(:first-child) th{ position:static; text-align:center; }
   }
+  .absen-matkul{ border-collapse:collapse; font-size:12px; background:#fff; color:#1B2A41; }
+  .absen-matkul th, .absen-matkul td{ border:1px solid #555; padding:4px 6px; text-align:center; min-width:34px; }
+  .absen-matkul th{ background:#E9ECF1; }
+  .absen-matkul .nama{ text-align:left; min-width:160px; }
+  .absen-matkul td.hadir{ color:#1a7f37; font-weight:700; font-size:15px; }
+  .absen-matkul td.alpa{ background:#F6B7B2; font-weight:700; }
+  .absen-matkul td.izin{ background:#FCE8B2; font-weight:700; }
+  .absen-matkul td.libur, .absen-matkul td.belum{ color:#777; }
 </style>
 </head>
 <body>
@@ -4332,7 +4340,7 @@ function restoreNav_(){
     // Admin hanya dipulihkan kalau PIN hari ini memang sudah benar di perangkat ini.
     if(n.role==='admin' && state.adminUnlocked) state.role = 'admin';
     else state.role = 'ketua';
-    if(['mahasiswa','matkul','upload','rekap','statistik','rekapsp','sp'].includes(n.tab)) state.tab = n.tab;
+    if(['mahasiswa','matkul','upload','rekap','absen','statistik','rekapsp','sp'].includes(n.tab)) state.tab = n.tab;
     if(n.statView && state.statistik) state.statistik.view = n.statView;
   }catch(e){}
 }
@@ -4668,6 +4676,7 @@ function renderTabnav(){
     {id:'matkul', label:'Mata Kuliah'},
     {id:'upload', label:'Upload Absensi'},
     {id:'rekap', label:'Rekap Kehadiran'},
+    {id:'absen', label:'Absensi per Matkul'}, // khusus Admin
     {id:'statistik', label:'Statistik'},
     {id:'rekapsp', label:'Rekap SP'}, // khusus Admin -- lihat filter tabs Ketua Kelas di bawah
     {id:'sp', label:'Surat Peringatan (SP)'}, // bisa dilihat Admin & Ketua; edit link hanya Admin
@@ -4836,7 +4845,7 @@ document.addEventListener('change', async e=>{
 function renderTabContent(){
   // Proteksi tambahan: kalau Ketua Kelas nyasar ke tab mahasiswa/matkul (mis. lewat state lama),
   // paksa balik ke tab upload -- bukan cuma disembunyikan tombolnya di navigasi.
-  if(state.role==='ketua' && (state.tab==='mahasiswa' || state.tab==='matkul' || state.tab==='rekapsp' || state.tab==='statistik')){
+  if(state.role==='ketua' && (state.tab==='mahasiswa' || state.tab==='matkul' || state.tab==='rekapsp' || state.tab==='statistik' || state.tab==='absen')){
     state.tab = 'upload';
   }
   if(state.tab==='mahasiswa') return renderMahasiswa();
@@ -4855,6 +4864,7 @@ function renderTabContent(){
   }
   if(state.tab==='rekap') return renderRekap();
   if(state.tab==='statistik') return renderStatistik();
+  if(state.tab==='absen') return renderAbsenMatkul();
   if(state.tab==='rekapsp') return renderRekapSP();
   if(state.tab==='sp') return renderSP();
   return '';
@@ -5953,6 +5963,58 @@ function renderRekapSP(){
 }
 
 /* ---- Rekap Kehadiran ---- */
+/* ---------------- Absensi per Mata Kuliah (Admin): ceklis per pertemuan, tanpa jam ---------------- */
+function absenSel_(st, mk, tanggal){
+  if(sebelumMulaiMahasiswa_(st.id, tanggal, state.semesterStart)) return ['-',''];
+  const sc = findScanForSession_(mk, tanggal);
+  if(isLiburSesi(mk.id, tanggal) && !sc) return ['L','libur'];
+  if(!sc || !sc.direkap) return ['?','belum'];
+  const val = rekapValForStudent_(state.rekap[sc.id], st.id, state.students);
+  if(val===undefined) return ['?','belum'];
+  const b = breakdownJamStatus(val, mk.jam||1);
+  if(b.A) return ['A','alpa'];
+  if(b.I) return ['I','izin'];
+  if(b.S) return ['S','izin'];
+  return ['&#10003;','hadir'];
+}
+function renderAbsenMatkul(){
+  const mk = state.matkul.find(m=>m.id===state.absenMatkulId) || state.matkul[0];
+  if(!mk || !state.students.length) return `<div class="panel"><div class="empty-state"><h3>Belum ada data mahasiswa atau mata kuliah untuk kelas ${state.kelas}</h3></div></div>`;
+  const dates = allSessionDatesForMatkul(mk, todayDateCap());
+  const cols = [];
+  for(let w=1; w<=maxWeekKelas(); w++){
+    const d = dates.filter(t=>weekIndexForDate(t, state.semesterStart)===w);
+    if(d.length) d.forEach(t=>cols.push({w, t}));
+    else if(w!==PKTOS_WEEK) cols.push({w, t:null});
+  }
+  const head = cols.map(c=>`<th>${weekLabel(c.w)}<br><small>${c.t ? c.t.slice(8,10)+'/'+c.t.slice(5,7) : '&nbsp;'}</small></th>`).join('');
+  const rows = state.students.map((st,i)=>`<tr><td>${i+1}</td><td>${escapeHtml(String(st.nim||''))}</td><td class="nama">${escapeHtml(st.nama||'')}</td>${cols.map(c=>{
+    const v = c.t ? absenSel_(st, mk, c.t) : ['',''];
+    return `<td class="${v[1]}">${v[0]}</td>`;
+  }).join('')}</tr>`).join('');
+  return `<div class="panel">
+    <h2>Absensi per Mata Kuliah &mdash; Kelas ${state.kelas}</h2>
+    <p>Pilih kelas di bagian atas halaman, lalu pilih mata kuliah di sini.</p>
+    <select id="absenMatkulSelect" style="max-width:100%; margin-bottom:12px;">
+      ${state.matkul.map(m=>`<option value="${escapeHtml(String(m.id))}" ${m.id===mk.id?'selected':''}>${escapeHtml(m.nama)}</option>`).join('')}
+    </select>
+    ${state.refreshing ? '<p class="note">Sedang mengambil data terbaru, tanda di tabel masih bisa berubah.</p>' : ''}
+    <p class="note">&#10003; Hadir &nbsp; S Sakit &nbsp; I Izin &nbsp; A Alpa &nbsp; L Tidak ada kuliah &nbsp; ? Belum direkap &nbsp; - Belum terdaftar</p>
+    <div style="overflow-x:auto;">
+      <table class="absen-matkul">
+        <thead>
+          <tr><th rowspan="2">No</th><th rowspan="2">NIM</th><th rowspan="2" class="nama">Nama Mahasiswa</th><th colspan="${cols.length}">Minggu ke / Tanggal</th></tr>
+          <tr>${head}</tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </div>`;
+}
+document.addEventListener('change', (e)=>{
+  if(e.target && e.target.id==='absenMatkulSelect'){ state.absenMatkulId = e.target.value; render(); }
+});
+
 function renderRekap(){
   const total = state.scans.length;
   const done = state.scans.filter(s=>s.direkap).length;
